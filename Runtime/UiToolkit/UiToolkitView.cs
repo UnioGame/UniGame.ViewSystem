@@ -206,7 +206,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             if (Model == null)
                 return;
             RefreshTree();
-            SetVisible(Status.CurrentValue is ViewStatus.Showing or ViewStatus.Shown);
+            SetVisible(Status.CurrentValue is ViewStatus.Showing or ViewStatus.Shown or ViewStatus.Hiding);
             if (IsToolkitReady && _boundRoot != Root)
                 BindCurrentTree(Model).Forget();
         }
@@ -229,7 +229,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
         protected override void OnViewStatus(ViewStatus status)
         {
             base.OnViewStatus(status);
-            SetVisible(status is ViewStatus.Showing or ViewStatus.Shown);
+            SetVisible(status is ViewStatus.Showing or ViewStatus.Shown or ViewStatus.Hiding);
             if (status == ViewStatus.Closed)
                 ClearBindings();
         }
@@ -319,10 +319,11 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
         private void ApplyVisibility()
         {
             var active = _requestedVisible && !_suspended;
+            var acceptsInput = active && acceptInput && _stackAllowsInput && Status.CurrentValue != ViewStatus.Hiding;
             if (_content != null)
                 _content.EnableInClassList(HiddenClassName, !active);
             if (_root != null)
-                ApplyPickingMode(_root, active && acceptInput && _stackAllowsInput);
+                ApplyPickingMode(_root, acceptsInput);
         }
 
         private void ApplyPickingMode(VisualElement element, bool acceptsInput)

@@ -17,7 +17,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
         public UniTask PlayAnimation(IView view, ViewStatus status, ILifeTime lifeTime)
         {
             if (view is IUiToolkitView toolkit)
-                toolkit.SetVisible(status is ViewStatus.Showing or ViewStatus.Shown);
+                toolkit.SetVisible(status is ViewStatus.Showing or ViewStatus.Shown or ViewStatus.Hiding);
             return UniTask.CompletedTask;
         }
     }
