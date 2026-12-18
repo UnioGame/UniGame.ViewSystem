@@ -13,12 +13,21 @@ namespace UniGame.UiSystem.Runtime
     using ObservableCollections;
     using R3;
     using UnityEngine.Pool;
+    using UnityEngine.UIElements;
+    using UniGame.UiSystem.Runtime.UiToolkit;
+#if UNITY_6000_5_OR_NEWER
+    using PanelHost = UnityEngine.UIElements.PanelRenderer;
+#else
+    using PanelHost = UnityEngine.UIElements.UIDocument;
+#endif
+    using UniModules.UniGame.UiSystem.Runtime;
 
     [Serializable]
     public class ViewLayout : IViewLayout
     {
         private readonly ObservableList<IView> _views    = new();
         private readonly LifeTime        _lifeTime = new();
+        private UiToolkitMixedStackPresenter _uiToolkitMixedStackPresenter;
 
         private readonly Subject<IView>                _onViewHidden;
         private readonly Subject<IView>                _onViewBeginHide;
@@ -37,6 +46,14 @@ namespace UniGame.UiSystem.Runtime
         public event Action<IReadOnlyList<IView>> OrderChanged;
 
         public Transform Layout { get; protected set; }
+
+        /// <summary>Built-in ViewSystem layer of this layout.</summary>
+        public ViewType LayerType { get; set; } = ViewType.None;
+
+        /// <summary>Canvas whose sorting order is the base for this layout's views.</summary>
+        public Canvas LayoutCanvas { get; set; }
+
+        internal void RefreshMixedOrder() => _uiToolkitMixedStackPresenter?.Refresh();
 
         public ILifeTime LifeTime => _lifeTime;
         
@@ -112,12 +129,32 @@ namespace UniGame.UiSystem.Runtime
         /// </summary>
         public void Push(IView view)
         {
+            // A view can finish initializing after the layout stopped; Dispose destroys its views, so this one goes too.
+            if (_lifeTime.IsTerminated)
+            {
+                view?.Destroy();
+                return;
+            }
+
             if (_views.Contains(view))
             {
                 return;
             }
 
+            if (UiToolkitMixedOrderAdapter.HasLayerRange(LayerType) &&
+                _views.Count >= UiToolkitMixedOrderAdapter.LayerCapacity)
+                throw new InvalidOperationException(
+                    $"The {LayerType} layout cannot contain more than {UiToolkitMixedOrderAdapter.LayerCapacity} views.");
+
             AddView(view);
+
+            if (_uiToolkitMixedStackPresenter == null &&
+                view?.GameObject != null &&
+                view.GameObject.GetComponent<PanelHost>() != null)
+            {
+                _uiToolkitMixedStackPresenter = new UiToolkitMixedStackPresenter(this);
+                _lifeTime.AddDispose(_uiToolkitMixedStackPresenter);
+            }
 
             //custom user action on new view
             OnViewAdded(view);
@@ -227,8 +264,9 @@ namespace UniGame.UiSystem.Runtime
             where TView : class, IView
         {
             view.StatusChanged
+                .TakeUntil(LifeTime.Token)
                 .Subscribe(this,static (x,y) => y.ViewStatusChanged(x, x.Status.CurrentValue))
-                .AddTo(LifeTime);
+                .AddTo(view.LifeTime);
             
             Add(view);
         }
@@ -255,6 +293,8 @@ namespace UniGame.UiSystem.Runtime
                     _onViewBeginHide.OnNext(view);
                     break;
             }
+
+            _uiToolkitMixedStackPresenter?.Refresh();
         }
 
         protected virtual bool IsAnyViewActive()

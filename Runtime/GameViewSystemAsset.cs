@@ -17,14 +17,13 @@ namespace UniGame.UiSystem.Runtime
     using ViewSystem.Runtime;
     using UnityEngine.AddressableAssets;
     using WindowStackControllers;
+    using UiToolkit;
 
 #if ODIN_INSPECTOR
     using Sirenix.OdinInspector;
 #endif
     public class GameViewSystemAsset : MonoBehaviour, IGameViewSystem
     {
-        private const string ScreensLayoutName = "Screens";
-
         #region inspector data
         
 #if ODIN_INSPECTOR
@@ -210,20 +209,23 @@ namespace UniGame.UiSystem.Runtime
         public bool TrySetScreensSortingOrder(int sortingOrder)
         {
             var canvas = GetScreensCanvas();
-            if (canvas == null)
+            if (canvas == null || !IsLayoutOrderAvailable(ViewType.Screen, sortingOrder))
                 return false;
 
             canvas.sortingOrder = sortingOrder;
+            RefreshScreensPresentation();
             return true;
         }
 
         public bool TryRestoreScreensSortingOrder()
         {
             var canvas = GetScreensCanvas();
-            if (canvas == null || !_screensSortingOrderCached)
+            if (canvas == null || !_screensSortingOrderCached ||
+                !IsLayoutOrderAvailable(ViewType.Screen, _screensDefaultSortingOrder))
                 return false;
 
             canvas.sortingOrder = _screensDefaultSortingOrder;
+            RefreshScreensPresentation();
             return true;
         }
 
@@ -242,6 +244,8 @@ namespace UniGame.UiSystem.Runtime
         private async UniTask<IGameViewSystem> Create()
         {
             GameLog.Log($"{nameof(IGameViewSystem)} {name} CreateSystem STARTED {DateTime.Now.ToLongTimeString()}");
+
+            ValidateBuiltInLayoutCanvases();
             
             var settingsAsset = await settings.LoadAssetTaskAsync(LifeTime);
             settingsAsset = Instantiate(settingsAsset);
@@ -259,7 +263,15 @@ namespace UniGame.UiSystem.Runtime
             var stackMap = new Dictionary<string, IViewLayout>(4);
             
             foreach (var item in layoutMap)
+            {
+                if (item.Value != null && item.Value.LayoutController is ViewLayout layout)
+                {
+                    layout.LayerType = item.Key;
+                    layout.LayoutCanvas = item.Value.layoutCanvas;
+                }
+
                 stackMap[item.Key.ToStringFromCache()] = item.Value;
+            }
 
             foreach (var customLayout in customLayouts)
                 stackMap[customLayout.name] = customLayout.layout;
@@ -280,16 +292,72 @@ namespace UniGame.UiSystem.Runtime
             return gameSystem;
         }
 
+        private void ValidateBuiltInLayoutCanvases()
+        {
+            foreach (var item in layoutMap)
+            {
+                if (!UiToolkitMixedOrderAdapter.HasLayerRange(item.Key))
+                    continue;
+
+                var canvas = item.Value != null ? item.Value.layoutCanvas : null;
+                if (canvas == null)
+                    throw new InvalidOperationException(
+                        $"The {item.Key} layout requires a Canvas.");
+
+                if (!IsLayoutOrderAvailable(item.Key, canvas.sortingOrder))
+                    throw new InvalidOperationException(
+                        $"The {item.Key} layout Canvas sorting order must fit {UiToolkitMixedOrderAdapter.LayerCapacity} views without overlapping another built-in layout.");
+            }
+        }
+
+        private bool IsLayoutOrderAvailable(ViewType layerType, int sortingOrder)
+        {
+            if (sortingOrder < short.MinValue ||
+                (long)sortingOrder + UiToolkitMixedOrderAdapter.LayerCapacity - 1 > short.MaxValue)
+                return false;
+
+            foreach (var item in layoutMap)
+            {
+                if (item.Key == layerType || !UiToolkitMixedOrderAdapter.HasLayerRange(item.Key))
+                    continue;
+
+                var otherCanvas = item.Value != null ? item.Value.layoutCanvas : null;
+                if (otherCanvas != null &&
+                    Math.Abs((long)sortingOrder - otherCanvas.sortingOrder) < UiToolkitMixedOrderAdapter.LayerCapacity)
+                    return false;
+            }
+
+            return true;
+        }
+
+        private void RefreshScreensPresentation()
+        {
+            if (_gameViewSystem == null)
+                return;
+
+            foreach (var item in layoutMap)
+            {
+                if (item.Key == ViewType.Screen && item.Value != null &&
+                    item.Value.LayoutController is ViewLayout layout)
+                {
+                    layout.RefreshMixedOrder();
+                    return;
+                }
+            }
+        }
+
         private Canvas GetScreensCanvas()
         {
             if (_screensCanvas != null)
                 return _screensCanvas;
 
-            var screenTransform = transform.Find(ScreensLayoutName);
-            if (screenTransform == null)
-                return null;
-
-            _screensCanvas = screenTransform.GetComponent<Canvas>();
+            foreach (var item in layoutMap)
+            {
+                if (item.Key != ViewType.Screen || item.Value == null)
+                    continue;
+                _screensCanvas = item.Value.layoutCanvas;
+                break;
+            }
             if (_screensCanvas != null && !_screensSortingOrderCached)
             {
                 _screensDefaultSortingOrder = _screensCanvas.sortingOrder;
