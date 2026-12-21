@@ -146,6 +146,76 @@ namespace UniGame.UiSystem.Runtime.UiToolkit.Tests
             }
         }
 
+        [TestCase(ViewType.Screen, 100)]
+        [TestCase(ViewType.Window, 1200)]
+        public void MixedStackUsesItsConfiguredCapacityBeyondOneHundredViews(ViewType type, int baseOrder)
+        {
+            var root = new GameObject("Wide layout", typeof(RectTransform));
+            var canvas = root.AddComponent<Canvas>();
+            canvas.sortingOrder = baseOrder;
+            var layout = new ViewLayout { LayerType = type, LayoutCanvas = canvas, OrderCapacity = 128 };
+            var panel = AssetDatabase.LoadAssetAtPath<PanelSettings>(PanelSettingsPath);
+            var host = new GameObject("Panel", typeof(RectTransform));
+            host.transform.SetParent(root.transform);
+            var renderer = host.AddComponent<PanelRenderer>();
+            renderer.panelSettings = panel;
+            var view = host.AddComponent<UiToolkitEditModeTestView>();
+            try
+            {
+                layout.Push(view);
+                Canvas last = null;
+                for (var i = 1; i < 128; ++i)
+                {
+                    var child = new GameObject("Canvas", typeof(RectTransform));
+                    child.transform.SetParent(root.transform);
+                    last = child.AddComponent<Canvas>();
+                    layout.Push(child.AddComponent<CanvasEditModeTestView>());
+                }
+                Assert.That(last.sortingOrder, Is.EqualTo(baseOrder + 127));
+                var adapter = host.GetComponent<UiToolkitMixedOrderAdapter>();
+                adapter.SetRequestedOrder(127);
+                Assert.That(renderer.sortingOrder, Is.EqualTo(baseOrder + 127));
+                Assert.Throws<System.ArgumentOutOfRangeException>(() => adapter.SetRequestedOrder(128));
+                adapter.ClearRequestedOrder();
+                Assert.That(renderer.sortingOrder, Is.EqualTo(baseOrder));
+                var extra = root.AddComponent<CanvasEditModeTestView>();
+                Assert.Throws<System.InvalidOperationException>(() => layout.Push(extra));
+                Assert.That(layout.OrderedViews.Count, Is.EqualTo(128));
+                adapter.Release();
+                Assert.Throws<System.ArgumentOutOfRangeException>(() => adapter.Apply(100, false, type, baseOrder));
+            }
+            finally
+            {
+                layout.Dispose();
+                Object.DestroyImmediate(root);
+            }
+        }
+
+        [Test]
+        public void CanvasOnlyRequestUsesItsParentLayerCapacity()
+        {
+            var root = new GameObject("Wide layout", typeof(RectTransform));
+            var layer = root.AddComponent<WindowStackControllers.ViewSystemLayoutComponent>();
+            layer.layoutCanvas = root.AddComponent<Canvas>();
+            layer.layoutCanvas.sortingOrder = 100;
+            layer.orderCapacity = 1024;
+            var child = new GameObject("Explicit", typeof(RectTransform));
+            child.transform.SetParent(root.transform);
+            var canvas = child.AddComponent<Canvas>();
+            var adapter = child.AddComponent<UiToolkitMixedOrderAdapter>();
+            try
+            {
+                adapter.SetRequestedOrder(1023, ViewType.Screen);
+                Assert.That(canvas.sortingOrder, Is.EqualTo(1123));
+                Assert.Throws<System.ArgumentOutOfRangeException>(() => adapter.SetRequestedOrder(1024));
+                Assert.That(canvas.sortingOrder, Is.EqualTo(1123));
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+            }
+        }
+
         [UnityTest]
         public IEnumerator MixedStackPresenterAllowsInputForViewsWithEqualHighestOrder()
         {

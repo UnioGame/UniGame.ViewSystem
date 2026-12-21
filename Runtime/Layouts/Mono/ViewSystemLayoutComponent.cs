@@ -21,6 +21,10 @@
         [SerializeField]
         public Canvas layoutCanvas;
 
+        /// <summary>Number of sorting orders reserved for this built-in layer from its Canvas base.</summary>
+        [Min(1)]
+        public int orderCapacity = UiToolkit.UiToolkitMixedOrderAdapter.DefaultLayerCapacity;
+
         [SerializeField]
         public BackgroundFactory backgroundFactory;
 

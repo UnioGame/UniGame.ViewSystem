@@ -636,8 +636,11 @@ original settings when released.
 
 The built-in `Screen`, `Window`, and `Overlay` layouts take the base sorting order
 from their assigned layout Canvas. A view's position within its own layout selects
-the order inside a range of 100 values starting at that base. These ranges must
-not overlap.
+the order inside a range starting at that base. Each layout component reserves
+`orderCapacity` consecutive values (default 100). Set the capacity and Canvas bases
+before initialization. All ranges must fit signed 16-bit sorting orders without
+overlap. For example, bases 100, 1200 and 2300 allow capacities 1024, 1024 and
+100 respectively.
 The mixed order adapter applies these values to `PanelSettings`, the UI Toolkit host,
 and a Canvas on the view root when present, then restores their original values
 when the view leaves the stack. Custom layouts retain the `orderStep` behavior.

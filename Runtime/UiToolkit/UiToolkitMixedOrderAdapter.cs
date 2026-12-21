@@ -21,7 +21,8 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
     [DisallowMultipleComponent]
     public sealed class UiToolkitMixedOrderAdapter : MonoBehaviour
     {
-        internal const int LayerCapacity = 100;
+        internal const int DefaultLayerCapacity = 100;
+        internal int OrderCapacity { get; set; } = DefaultLayerCapacity;
 
         [SerializeField] private int orderStep = 10;
 
@@ -89,12 +90,12 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
         internal int CalculateSortingOrder(int stackIndex, ViewType layerType, int? layerBaseOrder = null)
         {
             var layered = HasLayerRange(layerType);
-            if (layered && (stackIndex < 0 || stackIndex >= LayerCapacity))
+            if (layered && (stackIndex < 0 || stackIndex >= OrderCapacity))
                 throw new System.ArgumentOutOfRangeException(nameof(stackIndex), stackIndex,
-                    $"{layerType} supports stack indices from 0 to {LayerCapacity - 1}.");
-            if (layered && _requestedOrder is < 0 or >= LayerCapacity)
+                    $"{layerType} supports stack indices from 0 to {OrderCapacity - 1}.");
+            if (layered && (_requestedOrder < 0 || _requestedOrder >= OrderCapacity))
                 throw new System.ArgumentOutOfRangeException(nameof(_requestedOrder), _requestedOrder,
-                    $"The requested {layerType} order must be between 0 and {LayerCapacity - 1}.");
+                    $"The requested {layerType} order must be between 0 and {OrderCapacity - 1}.");
 
             var sortingOrder = layered
                 ? (long)ResolveLayerBaseOrder(layerType, layerBaseOrder) + (_requestedOrder ?? stackIndex)
@@ -146,9 +147,13 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             if (_layerBaseOrder.HasValue && _layerType == layerType)
                 return _layerBaseOrder.Value;
 
-            var layoutCanvas = GetComponentInParent<ViewSystemLayoutComponent>()?.layoutCanvas;
-            if (layoutCanvas != null)
-                return layoutCanvas.sortingOrder;
+            // A Canvas-only stack can receive explicit orders before a mixed presenter exists.
+            var owner = GetComponentInParent<ViewSystemLayoutComponent>();
+            if (owner != null && owner.layoutCanvas != null)
+            {
+                OrderCapacity = owner.orderCapacity;
+                return owner.layoutCanvas.sortingOrder;
+            }
 
             throw new System.InvalidOperationException(
                 $"The {layerType} view requires its layout Canvas sorting order.");
@@ -204,6 +209,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             _layerType = ViewType.None;
             _layerBaseOrder = null;
             GetComponent<IUiToolkitView>()?.SetStackInputAllowed(true);
+            OrderCapacity = DefaultLayerCapacity;
             CurrentStackIndex = -1;
         }
 

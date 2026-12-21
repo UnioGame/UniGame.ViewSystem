@@ -17,6 +17,8 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
     {
         private readonly ViewLayout _layout;
         private readonly Dictionary<IView, UiToolkitMixedOrderAdapter> _adapters = new();
+        private readonly HashSet<IView> _active = new();
+        private readonly List<IView> _removed = new();
         private GameObject _previousSelectedObject;
         private bool _isApplying;
         private bool _applyPending;
@@ -37,6 +39,8 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
                 adapter?.Release();
             }
             _adapters.Clear();
+            _active.Clear();
+            _removed.Clear();
         }
 
         public void Refresh() => Apply(_layout.OrderedViews);
@@ -66,9 +70,12 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
 
         private void ApplyCurrentStack(IReadOnlyList<IView> views)
         {
+            _active.Clear();
             foreach (var view in views)
             {
-                if (view?.GameObject != null) EnsureAdapter(view);
+                if (view?.GameObject == null) continue;
+                _active.Add(view);
+                EnsureAdapter(view).OrderCapacity = _layout.OrderCapacity;
             }
 
             int? layerBaseOrder = _layout.LayoutCanvas != null ? _layout.LayoutCanvas.sortingOrder : null;
@@ -92,7 +99,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
                     _layout.LayerType, layerBaseOrder);
             }
 
-            RemoveAdaptersOutsideStack(views);
+            RemoveAdaptersOutsideStack();
 
             if (top?.GameObject == null || hasOrderTie) return;
             var toolkit = top as IUiToolkitView;
@@ -121,31 +128,21 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             return adapter;
         }
 
-        private void RemoveAdaptersOutsideStack(IReadOnlyList<IView> views)
+        private void RemoveAdaptersOutsideStack()
         {
-            var removed = new List<IView>();
             foreach (var pair in _adapters)
             {
-                if (!Contains(views, pair.Key)) removed.Add(pair.Key);
+                if (!_active.Contains(pair.Key)) _removed.Add(pair.Key);
             }
 
-            foreach (var view in removed)
+            foreach (var view in _removed)
             {
                 if (_adapters[view] != null)
                     _adapters[view].RequestedOrderChanged -= Refresh;
                 _adapters[view]?.Release();
                 _adapters.Remove(view);
             }
-        }
-
-        private static bool Contains(IReadOnlyList<IView> views, IView target)
-        {
-            for (var index = 0; index < views.Count; index++)
-            {
-                if (ReferenceEquals(views[index], target)) return true;
-            }
-
-            return false;
+            _removed.Clear();
         }
 
         private IView LastInteractive(IReadOnlyList<IView> views, int? layerBaseOrder, out int highestOrder, out int topOrderCount)

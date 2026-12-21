@@ -53,6 +53,9 @@ namespace UniGame.UiSystem.Runtime
         /// <summary>Canvas whose sorting order is the base for this layout's views.</summary>
         public Canvas LayoutCanvas { get; set; }
 
+        /// <summary>Width of this built-in layer's sorting range, configured before the first push.</summary>
+        public int OrderCapacity { get; set; } = UiToolkitMixedOrderAdapter.DefaultLayerCapacity;
+
         internal void RefreshMixedOrder() => _uiToolkitMixedStackPresenter?.Refresh();
 
         public ILifeTime LifeTime => _lifeTime;
@@ -142,9 +145,9 @@ namespace UniGame.UiSystem.Runtime
             }
 
             if (UiToolkitMixedOrderAdapter.HasLayerRange(LayerType) &&
-                _views.Count >= UiToolkitMixedOrderAdapter.LayerCapacity)
+                _views.Count >= OrderCapacity)
                 throw new InvalidOperationException(
-                    $"The {LayerType} layout cannot contain more than {UiToolkitMixedOrderAdapter.LayerCapacity} views.");
+                    $"The {LayerType} layout cannot contain more than {OrderCapacity} views.");
 
             AddView(view);
 

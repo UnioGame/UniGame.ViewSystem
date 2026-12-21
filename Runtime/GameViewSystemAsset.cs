@@ -268,6 +268,7 @@ namespace UniGame.UiSystem.Runtime
                 {
                     layout.LayerType = item.Key;
                     layout.LayoutCanvas = item.Value.layoutCanvas;
+                    layout.OrderCapacity = item.Value.orderCapacity;
                 }
 
                 stackMap[item.Key.ToStringFromCache()] = item.Value;
@@ -306,14 +307,22 @@ namespace UniGame.UiSystem.Runtime
 
                 if (!IsLayoutOrderAvailable(item.Key, canvas.sortingOrder))
                     throw new InvalidOperationException(
-                        $"The {item.Key} layout Canvas sorting order must fit {UiToolkitMixedOrderAdapter.LayerCapacity} views without overlapping another built-in layout.");
+                        $"The {item.Key} layout Canvas sorting order must fit {item.Value.orderCapacity} views without overlapping another built-in layout.");
             }
         }
 
         private bool IsLayoutOrderAvailable(ViewType layerType, int sortingOrder)
         {
-            if (sortingOrder < short.MinValue ||
-                (long)sortingOrder + UiToolkitMixedOrderAdapter.LayerCapacity - 1 > short.MaxValue)
+            var capacity = 0;
+            foreach (var item in layoutMap)
+            {
+                if (item.Key != layerType || item.Value == null) continue;
+                capacity = item.Value.orderCapacity;
+                break;
+            }
+
+            var end = (long)sortingOrder + capacity;
+            if (capacity < 1 || sortingOrder < short.MinValue || end > short.MaxValue + 1L)
                 return false;
 
             foreach (var item in layoutMap)
@@ -322,8 +331,10 @@ namespace UniGame.UiSystem.Runtime
                     continue;
 
                 var otherCanvas = item.Value != null ? item.Value.layoutCanvas : null;
-                if (otherCanvas != null &&
-                    Math.Abs((long)sortingOrder - otherCanvas.sortingOrder) < UiToolkitMixedOrderAdapter.LayerCapacity)
+                if (otherCanvas == null) continue;
+                var otherStart = otherCanvas.sortingOrder;
+                if (item.Value.orderCapacity < 1 ||
+                    (sortingOrder < (long)otherStart + item.Value.orderCapacity && otherStart < end))
                     return false;
             }
 
