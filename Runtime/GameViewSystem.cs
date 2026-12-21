@@ -558,6 +558,15 @@ namespace UniGame.UiSystem.Runtime
             if (view is ILayoutItem factoryView)
                 factoryView.BindLayout(this);
 
+            // Prepare the per-view runtime PanelSettings before Initialize so UiToolkitView binds once
+            // on its final panel instead of binding on the source panel and reloading again on layout.Push.
+            layout ??= GetLayout(string.Empty);
+            var targetLayout = layout is WindowStackControllers.ViewSystemLayoutComponent layoutComponent
+                ? layoutComponent.LayoutController
+                : layout;
+            if (targetLayout is ViewLayout viewLayout && view is UiToolkit.IUiToolkitView)
+                viewLayout.PrepareToolkitView(view);
+
             await view.Initialize(viewModel);
 
             // Async content loading can finish after a parent destroyed this nested view.
@@ -571,7 +580,6 @@ namespace UniGame.UiSystem.Runtime
             viewLifeTime.AddCleanUpAction(view,static x => Destroy(x));
 
             //register into default layout
-            layout ??= GetLayout(string.Empty);
             try
             {
                 layout?.Push(view);
@@ -589,6 +597,31 @@ namespace UniGame.UiSystem.Runtime
         }
 
         private static void Destroy(IView view)
+        {
+            if (view == null) return;
+
+            // If Destroy is triggered while a UITK pointer/click EventDispatcherGate is open or a pointer
+            // still hovers/presses the view, hide visually immediately and defer PanelRenderer deactivation
+            // across one EventSystem.Update() cycle so PointerLeaveEvent finishes on live elements.
+            if (view is UiToolkit.IUiToolkitView toolkit &&
+                UiToolkit.UiToolkitPointerDispatchGuard.ShouldDeferTeardown(toolkit))
+            {
+                toolkit.SetVisible(false);
+                DeferredDestroyAsync(view).Forget();
+                return;
+            }
+
+            DestroyImmediateCore(view);
+        }
+
+        private static async UniTaskVoid DeferredDestroyAsync(IView view)
+        {
+            await UniTask.Yield(PlayerLoopTiming.Update);
+            await UniTask.Yield(PlayerLoopTiming.LastPreLateUpdate);
+            DestroyImmediateCore(view);
+        }
+
+        private static void DestroyImmediateCore(IView view)
         {
             if (view == null) return;
 

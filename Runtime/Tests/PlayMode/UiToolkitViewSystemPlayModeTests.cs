@@ -1,4 +1,4 @@
-#if UNITY_6000_5_OR_NEWER
+#if UNITY_EDITOR && UNITY_6000_5_OR_NEWER
 namespace UniGame.UiSystem.Runtime.UiToolkit.PlayMode.Tests
 {
     using System.Collections;
@@ -19,6 +19,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit.PlayMode.Tests
     public sealed class UiToolkitViewSystemPlayModeTests
     {
         internal const string ValidPrefabGuid = "d26de4d05349c7f45aa86728cadb8a34";
+        private const string PackageVisualTreePath = "Packages/com.unigame.viewsystem/Runtime/Tests/PlayMode/UiToolkitTestView.uxml";
         private const string VisualTreePath = "Assets/Game.Content/Ui/UIToolkitSandbox/UXML/UIToolkitSmokeTestPopup.uxml";
 
         [UnityTest]
@@ -36,6 +37,18 @@ namespace UniGame.UiSystem.Runtime.UiToolkit.PlayMode.Tests
         [UnityTest]
         public IEnumerator ViewFactoryCreatesPanelRendererPrefabAndSupportsPoolReuse() =>
             CreatesAndReusesPrefab().ToCoroutine();
+
+        [UnityTest]
+        public IEnumerator CloseDuringPointerDispatchDefersPanelReleaseAndPreservesUnderlyingView() =>
+            ClosesDuringPointerDispatch().ToCoroutine();
+
+        [UnityTest]
+        public IEnumerator CloseAllDuringPointerDispatchDefersAdapterPanelRelease() =>
+            ClosesAllDuringPointerDispatch().ToCoroutine();
+
+        [UnityTest]
+        public IEnumerator CloseFromPanelEventHandlerPointerUpDoesNotThrowOnPointerLeave() =>
+            ClosesFromPanelEventHandlerPointerUp().ToCoroutine();
 
         private static async UniTask RebindsAfterDisable()
         {
@@ -215,6 +228,250 @@ namespace UniGame.UiSystem.Runtime.UiToolkit.PlayMode.Tests
             }
         }
 
+        private static async UniTask ClosesDuringPointerDispatch()
+        {
+            var bottomObject = CreateToolkitView("UITK bottom stack view", out var bottomView, out var bottomSourcePanel);
+            var topObject = CreateToolkitView("UITK top stack view", out var topView, out var topSourcePanel);
+            var layoutRoot = new GameObject("UITK StackViewLayout root", typeof(RectTransform));
+            var layout = new StackViewLayout();
+            layout.Initialize(layoutRoot.transform, null);
+
+            try
+            {
+                await bottomView.Initialize(new EmptyViewModel());
+                await topView.Initialize(new EmptyViewModel());
+                layout.Push(bottomView);
+                await bottomView.ShowAsync();
+                layout.Push(topView);
+                await topView.ShowAsync();
+                await UniTask.Yield();
+
+                var bottomRuntimePanel = bottomView.PanelRenderer.panelSettings;
+                var topRuntimePanel = topView.PanelRenderer.panelSettings;
+                Assert.That(bottomRuntimePanel, Is.Not.SameAs(bottomSourcePanel));
+                Assert.That(topRuntimePanel, Is.Not.SameAs(topSourcePanel));
+
+                var content = topView.Root.Q<VisualElement>(className: UiToolkitView<EmptyViewModel>.ContentClassName);
+                var closeButton = new UnityEngine.UIElements.Button { name = "test-close-button" };
+                content.Add(closeButton);
+                var panelSettingsDuringClick = default(PanelSettings);
+                closeButton.RegisterCallback<PointerUpEvent>(_ =>
+                {
+                    topView.Close();
+                    panelSettingsDuringClick = topView.PanelRenderer.panelSettings;
+                });
+
+                using (var enterEvt = PointerEnterEvent.GetPooled())
+                {
+                    enterEvt.target = closeButton;
+                    closeButton.SendEvent(enterEvt);
+                }
+                using (var downEvt = PointerDownEvent.GetPooled())
+                {
+                    downEvt.target = closeButton;
+                    closeButton.SendEvent(downEvt);
+                }
+                using (var upEvt = PointerUpEvent.GetPooled())
+                {
+                    upEvt.target = closeButton;
+                    closeButton.SendEvent(upEvt);
+                }
+
+                // PanelSettings must stay attached during the active pointer dispatch so queued PointerLeaveEvent
+                // never touches released VisualElements, and bottomView must keep its runtime panel intact.
+                Assert.That(panelSettingsDuringClick, Is.SameAs(topRuntimePanel));
+                Assert.That(bottomView.PanelRenderer.panelSettings, Is.SameAs(bottomRuntimePanel));
+
+                for (var frame = 0; frame < 10 && !topView.IsTerminated; frame++)
+                    await UniTask.Yield(PlayerLoopTiming.PostLateUpdate);
+
+                Assert.That(topView.IsTerminated, Is.True);
+                Assert.That(topView.PanelRenderer.panelSettings, Is.SameAs(topSourcePanel));
+                Assert.That(bottomView.PanelRenderer.panelSettings, Is.SameAs(bottomRuntimePanel));
+            }
+            finally
+            {
+                layout.Dispose();
+                Object.Destroy(topObject);
+                Object.Destroy(bottomObject);
+                Object.Destroy(layoutRoot);
+                Object.Destroy(topSourcePanel);
+                Object.Destroy(bottomSourcePanel);
+            }
+        }
+
+        private static async UniTask ClosesAllDuringPointerDispatch()
+        {
+            var viewObject = CreateToolkitView("UITK close-all view", out var view, out var sourcePanel);
+            var layout = new ViewLayout();
+
+            try
+            {
+                await view.Initialize(new EmptyViewModel());
+                layout.Push(view);
+                await view.ShowAsync();
+                await UniTask.Yield();
+
+                var runtimePanel = view.PanelRenderer.panelSettings;
+                Assert.That(runtimePanel, Is.Not.SameAs(sourcePanel));
+
+                var content = view.Root.Q<VisualElement>(className: UiToolkitView<EmptyViewModel>.ContentClassName);
+                var closeAllButton = new UnityEngine.UIElements.Button { name = "test-close-all-button" };
+                content.Add(closeAllButton);
+                var panelSettingsDuringClick = default(PanelSettings);
+                closeAllButton.RegisterCallback<PointerUpEvent>(_ =>
+                {
+                    layout.CloseAll();
+                    panelSettingsDuringClick = view.PanelRenderer.panelSettings;
+                });
+
+                using (var enterEvt = PointerEnterEvent.GetPooled())
+                {
+                    enterEvt.target = closeAllButton;
+                    closeAllButton.SendEvent(enterEvt);
+                }
+                using (var upEvt = PointerUpEvent.GetPooled())
+                {
+                    upEvt.target = closeAllButton;
+                    closeAllButton.SendEvent(upEvt);
+                }
+
+                // CloseAll clears the layout immediately, but panelSettings restoration must defer out of pointer dispatch.
+                Assert.That(panelSettingsDuringClick, Is.SameAs(runtimePanel));
+                var adapter = viewObject.GetComponent<UiToolkitMixedOrderAdapter>();
+                Assert.That(adapter.CurrentStackIndex, Is.EqualTo(-1));
+
+                for (var frame = 0; frame < 10 && view.PanelRenderer.panelSettings != sourcePanel; frame++)
+                    await UniTask.Yield(PlayerLoopTiming.PostLateUpdate);
+
+                Assert.That(view.PanelRenderer.panelSettings, Is.SameAs(sourcePanel));
+            }
+            finally
+            {
+                layout.Dispose();
+                Object.Destroy(viewObject);
+                Object.Destroy(sourcePanel);
+            }
+        }
+
+        private static async UniTask ClosesFromPanelEventHandlerPointerUp()
+        {
+            var eventSystemObject = new GameObject("UITK PanelEventHandler EventSystem");
+            var eventSystem = eventSystemObject.AddComponent<EventSystem>();
+            var viewObject = CreateToolkitView("UITK PanelEventHandler close view", out var view, out var sourcePanel);
+            var layout = new ViewLayout();
+
+            try
+            {
+                await view.Initialize(new EmptyViewModel());
+                layout.Push(view);
+                await view.ShowAsync();
+                await UniTask.Yield();
+                await UniTask.Yield();
+
+                var runtimePanel = view.PanelRenderer.panelSettings;
+                Assert.That(runtimePanel, Is.Not.SameAs(sourcePanel));
+
+                var content = view.Root.Q<VisualElement>(className: UiToolkitView<EmptyViewModel>.ContentClassName);
+                var closeButton = new UnityEngine.UIElements.Button { name = "test-panel-event-close" };
+                closeButton.style.position = Position.Absolute;
+                closeButton.style.left = 0;
+                closeButton.style.top = 0;
+                closeButton.style.width = 2000;
+                closeButton.style.height = 2000;
+                content.Add(closeButton);
+                var closeClicked = false;
+                closeButton.clicked += () =>
+                {
+                    if (closeClicked) return;
+                    closeClicked = true;
+                    view.Close();
+                };
+                closeButton.RegisterCallback<ClickEvent>(_ =>
+                {
+                    if (closeClicked) return;
+                    closeClicked = true;
+                    view.Close();
+                });
+
+                // Let layout and PanelEventHandler registration settle.
+                await UniTask.Yield();
+                await UniTask.Yield();
+
+                var handlers = Object.FindObjectsByType<PanelEventHandler>(FindObjectsSortMode.None);
+                PanelEventHandler targetHandler = null;
+                foreach (var handler in handlers)
+                {
+                    if (handler.panel != null && ReferenceEquals(handler.panel.visualTree, view.Root.panel?.visualTree))
+                    {
+                        targetHandler = handler;
+                        break;
+                    }
+                }
+
+                if (targetHandler != null)
+                {
+                    var screenPos = new Vector2(100f, 100f);
+                    var raycast = new RaycastResult
+                    {
+                        gameObject = targetHandler.gameObject,
+                        screenPosition = screenPos,
+                        worldPosition = Vector3.zero,
+                    };
+                    var pointerData = new PointerEventData(eventSystem)
+                    {
+                        pointerId = -1,
+                        position = screenPos,
+                        button = PointerEventData.InputButton.Left,
+                        pointerCurrentRaycast = raycast,
+                        pointerPressRaycast = raycast,
+                        pointerEnter = targetHandler.gameObject,
+                        pointerPress = targetHandler.gameObject,
+                    };
+
+                    ExecuteEvents.Execute(targetHandler.gameObject, pointerData, ExecuteEvents.pointerEnterHandler);
+                    ExecuteEvents.Execute(targetHandler.gameObject, pointerData, ExecuteEvents.pointerDownHandler);
+                    await UniTask.Yield();
+                    ExecuteEvents.Execute(targetHandler.gameObject, pointerData, ExecuteEvents.pointerUpHandler);
+                }
+
+                if (!closeClicked)
+                {
+                    // Fallback if Game View size or raycast prevented PanelEventHandler hit-testing.
+                    using (var enterEvt = PointerEnterEvent.GetPooled())
+                    {
+                        enterEvt.target = closeButton;
+                        closeButton.SendEvent(enterEvt);
+                    }
+                    using (var clickEvt = ClickEvent.GetPooled())
+                    {
+                        clickEvt.target = closeButton;
+                        closeButton.SendEvent(clickEvt);
+                    }
+                    using (var upEvt = PointerUpEvent.GetPooled())
+                    {
+                        upEvt.target = closeButton;
+                        closeButton.SendEvent(upEvt);
+                    }
+                }
+
+                Assert.That(closeClicked, Is.True, "Expected closeButton.clicked to invoke view.Close().");
+
+                for (var frame = 0; frame < 15 && !view.IsTerminated; frame++)
+                    await UniTask.Yield(PlayerLoopTiming.PostLateUpdate);
+
+                Assert.That(view.IsTerminated, Is.True);
+                Assert.That(view.PanelRenderer.panelSettings, Is.SameAs(sourcePanel));
+            }
+            finally
+            {
+                layout.Dispose();
+                Object.Destroy(viewObject);
+                Object.Destroy(eventSystemObject);
+                Object.Destroy(sourcePanel);
+            }
+        }
+
         private static GameObject CreateToolkitView(
             string name,
             out UiToolkitStackPlayModeTestView view,
@@ -225,8 +482,10 @@ namespace UniGame.UiSystem.Runtime.UiToolkit.PlayMode.Tests
             var renderer = gameObject.AddComponent<PanelRenderer>();
             panelSettings = ScriptableObject.CreateInstance<PanelSettings>();
             renderer.panelSettings = panelSettings;
-            renderer.visualTreeAsset = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(VisualTreePath);
-            Assert.That(renderer.visualTreeAsset, Is.Not.Null, $"Missing UITK test VisualTreeAsset at '{VisualTreePath}'.");
+            renderer.visualTreeAsset =
+                AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(PackageVisualTreePath) ??
+                AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(VisualTreePath);
+            Assert.That(renderer.visualTreeAsset, Is.Not.Null, $"Missing UITK test VisualTreeAsset at '{PackageVisualTreePath}' or '{VisualTreePath}'.");
             view = gameObject.AddComponent<UiToolkitStackPlayModeTestView>();
             view.viewAnimation = new UniGame.ViewSystem.Runtime.Animations.SimpleFadeViewAnimation();
             gameObject.SetActive(true);
@@ -266,7 +525,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit.PlayMode.Tests
         }
     }
 }
-#else
+#elif UNITY_EDITOR
 namespace UniGame.UiSystem.Runtime.UiToolkit.PlayMode.Tests
 {
     using System.Collections;

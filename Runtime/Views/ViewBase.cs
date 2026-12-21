@@ -369,6 +369,7 @@ namespace UniGame.UiSystem.Runtime
             //if(!SetInternalStatus(ViewStatus.Closed)) return;
             if (_status.Value == ViewStatus.Hidden)
             {
+                await AfterHideProgress(_progressLifeTime);
                 Destroy();
                 return;
             }
@@ -429,6 +430,7 @@ namespace UniGame.UiSystem.Runtime
             SetStatus(ViewStatus.Hiding);
             
             await OnHideProgress(_progressLifeTime);
+            await AfterHideProgress(_progressLifeTime);
         }
         
         /// <summary>
@@ -452,6 +454,7 @@ namespace UniGame.UiSystem.Runtime
             if (!SetStatus(ViewStatus.Showing))
                 return;
 
+            await BeforeShowProgress(_progressLifeTime);
             await OnShowProgress(_progressLifeTime);
 
             SetStatus(ViewStatus.Shown);
@@ -495,6 +498,18 @@ namespace UniGame.UiSystem.Runtime
 
             await animation.PlayAnimation(this, _status.Value, animationLifeTime);
         }
+
+        /// <summary>
+        /// Runs before <see cref="OnShowProgress"/> so UITK views can finish 1-frame layout/TMP warm-up
+        /// and hide any loading overlay before the appear animation begins.
+        /// </summary>
+        protected virtual UniTask BeforeShowProgress(ILifeTime progressLifeTime) => UniTask.CompletedTask;
+
+        /// <summary>
+        /// Runs after <see cref="OnHideProgress"/> (even when subclasses override it) so UITK views can
+        /// defer panel teardown out of an active pointer/click EventDispatcherGate.
+        /// </summary>
+        protected virtual UniTask AfterHideProgress(ILifeTime progressLifeTime) => UniTask.CompletedTask;
 
         /// <summary>
         /// showing continuation

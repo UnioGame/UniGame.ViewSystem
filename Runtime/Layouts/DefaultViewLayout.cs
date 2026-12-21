@@ -57,9 +57,11 @@
         {
             _activeView = view;
 
-            //update top of stack
-            Remove(view);
-            Add(view);
+            //update top of stack without detaching the view's UITK adapter
+            if (Contains(view))
+                MoveToIndex(view, Views.Count - 1);
+            else
+                Add(view);
             //show view if it inactive
             if(view.IsVisible.CurrentValue == false)
                 view.Show();

@@ -53,7 +53,17 @@ namespace UniGame.UiSystem.Runtime
         /// <summary>Canvas whose sorting order is the base for this layout's views.</summary>
         public Canvas LayoutCanvas { get; set; }
 
-        internal void RefreshMixedOrder() => _uiToolkitMixedStackPresenter?.Refresh();
+        public void RefreshMixedOrder() => _uiToolkitMixedStackPresenter?.Refresh();
+
+        internal void PrepareToolkitView(IView view)
+        {
+            if (view?.GameObject == null || view.GameObject.GetComponent<PanelHost>() == null)
+                return;
+
+            var adapter = view.GameObject.GetComponent<UiToolkitMixedOrderAdapter>() ??
+                          view.GameObject.AddComponent<UiToolkitMixedOrderAdapter>();
+            adapter.EnsureRuntimePanel();
+        }
 
         public ILifeTime LifeTime => _lifeTime;
         
@@ -113,6 +123,23 @@ namespace UniGame.UiSystem.Runtime
         }
 
         public bool Contains(IView view) => _views.Contains(view);
+
+        /// <summary>Moves an already-registered view to <paramref name="targetIndex"/> in the layout stack.</summary>
+        public void MoveToIndex(IView view, int targetIndex)
+        {
+            var current = _views.IndexOf(view);
+            if (current < 0)
+                return;
+
+            targetIndex = Mathf.Clamp(targetIndex, 0, _views.Count - 1);
+            if (current == targetIndex)
+                return;
+
+            _views.RemoveAt(current);
+            _views.Insert(targetIndex, view);
+            _activeView.Value = _views.Count > 0 ? Views.Last() : null;
+            NotifyOrderChanged();
+        }
 
         public void ApplyIntent<T>() where T : IView
         {

@@ -1,0 +1,3 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements">
+    <ui:VisualElement name="window" class="view-system-content" style="position: absolute; left: 0; top: 0; right: 0; bottom: 0; width: 540px; height: 960px;" />
+</ui:UXML>

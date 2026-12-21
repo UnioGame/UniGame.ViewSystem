@@ -106,8 +106,10 @@
 
         private void UpdateTop(IView view)
         {
-            Remove(view);
-            Add(view);
+            if (Contains(view))
+                MoveToIndex(view, Views.Count - 1);
+            else
+                Add(view);
         }
 
         private void UpdateActiveView()
