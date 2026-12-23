@@ -105,6 +105,9 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
         public const string ContentClassName = "view-system-content";
         public const string HiddenClassName = "view-system-hidden";
 
+        /// <summary>Let pointer events reach panels beneath this view outside its interactive elements.</summary>
+        protected virtual bool IgnoreRootPicking => false;
+
         public bool acceptInput = true;
 
         private static readonly EventCallback<ClickEvent> OnRootClick = static _ => UiToolkitPointerDispatchGuard.Mark();
@@ -660,7 +663,21 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             }
             if (_root != null)
             {
-                try { ApplyPickingMode(_root, acceptsInput); }
+                try
+                {
+                    ApplyPickingMode(_root, acceptsInput);
+                    if (IgnoreRootPicking)
+                    {
+                        // PanelRenderer can insert a full-screen template container above the authored content.
+                        // Only those host elements are transparent to input; authored children keep their modes.
+                        for (var host = _content?.parent; host != null; host = host.parent)
+                        {
+                            host.pickingMode = PickingMode.Ignore;
+                            if (ReferenceEquals(host, _root)) break;
+                        }
+                        _root.pickingMode = PickingMode.Ignore;
+                    }
+                }
                 catch (InvalidOperationException) { }
             }
         }

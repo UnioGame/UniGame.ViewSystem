@@ -196,6 +196,44 @@ namespace UniGame.UiSystem.Runtime.UiToolkit.Tests
         public IEnumerator PanelRendererIsSupportedAsNonInteractiveWorldspaceHost() =>
             VerifyPanelRenderer().ToCoroutine();
 
+        [UnityTest]
+        public IEnumerator PassthroughRootKeepsItsButtonsInteractive() => VerifyPassthroughRoot().ToCoroutine();
+
+        private static async UniTask VerifyPassthroughRoot()
+        {
+            var tree = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(VisualTreePath);
+            var panelSettings = AssetDatabase.LoadAssetAtPath<PanelSettings>(PanelSettingsPath);
+            var gameObject = new GameObject("UITK passthrough root test");
+            gameObject.SetActive(false);
+            var renderer = gameObject.AddComponent<PanelRenderer>();
+            renderer.visualTreeAsset = tree;
+            renderer.panelSettings = panelSettings;
+            renderer.worldSpaceSizeMode = WorldSpaceSizeMode.Dynamic;
+            var view = gameObject.AddComponent<UiToolkitPassthroughTestView>();
+            try
+            {
+                gameObject.SetActive(true);
+                await view.Initialize(new EmptyViewModel());
+                var button = new Button();
+                view.Root.Q<VisualElement>(className: UiToolkitEditModeTestView.ContentClassName).Add(button);
+                view.SetVisible(true);
+                Assert.That(view.Root.pickingMode, Is.EqualTo(PickingMode.Ignore));
+                var content = view.Root.Q<VisualElement>(className: UiToolkitEditModeTestView.ContentClassName);
+                for (var parent = content.parent; parent != null; parent = parent.parent)
+                {
+                    Assert.That(parent.pickingMode, Is.EqualTo(PickingMode.Ignore));
+                    if (ReferenceEquals(parent, view.Root)) break;
+                }
+                Assert.That(button.pickingMode, Is.EqualTo(PickingMode.Position));
+                view.SetStackInputAllowed(false);
+                Assert.That(button.pickingMode, Is.EqualTo(PickingMode.Ignore));
+                view.SetStackInputAllowed(true);
+                Assert.That(view.Root.pickingMode, Is.EqualTo(PickingMode.Ignore));
+                Assert.That(button.pickingMode, Is.EqualTo(PickingMode.Position));
+            }
+            finally { Object.DestroyImmediate(gameObject); }
+        }
+
         private static async UniTask VerifyPanelRenderer()
         {
             var tree = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(VisualTreePath);
@@ -232,6 +270,10 @@ namespace UniGame.UiSystem.Runtime.UiToolkit.Tests
     }
 
     public sealed class UiToolkitEditModeTestView : UiToolkitView<EmptyViewModel> { }
+    public sealed class UiToolkitPassthroughTestView : UiToolkitView<EmptyViewModel>
+    {
+        protected override bool IgnoreRootPicking => true;
+    }
     public sealed class CanvasEditModeTestView : View<EmptyViewModel> { }
 }
 #endif
