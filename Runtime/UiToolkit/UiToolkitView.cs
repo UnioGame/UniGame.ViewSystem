@@ -155,8 +155,8 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
         public bool HasActivePointerState => _hasPointerHover || _pressedPointerMask != 0;
         public bool IsToolkitReady => !_suspended && _root != null && _content != null;
         public bool HasActiveHost => Host != null && Host.enabled && Host.gameObject.activeInHierarchy;
-        /// <summary>When true, hides _content with visibility:hidden for 1 frame so layout and TMP settle before first paint.</summary>
-        protected virtual bool UseLayoutWarmup => true;
+        /// <summary>When true, hides _content with visibility:hidden for 1 frame so layout settles before first paint.</summary>
+        protected virtual bool UseLayoutWarmup => false;
 #if UNITY_6000_5_OR_NEWER
         private bool IsNestedHost => false;
 #else
