@@ -268,6 +268,7 @@ namespace UniGame.UiSystem.Runtime
                 {
                     layout.LayerType = item.Key;
                     layout.LayoutCanvas = item.Value.layoutCanvas;
+                    layout.SharedToolkitPanel = item.Value.sharedToolkitPanel;
                 }
 
                 stackMap[item.Key.ToStringFromCache()] = item.Value;

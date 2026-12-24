@@ -7,6 +7,7 @@
     using Backgrounds.Abstract;
     using Core.Runtime;
     using R3;
+    using UnityEngine.UIElements;
     using ViewSystem.Runtime;
     using ViewSystem.Runtime.WindowStackControllers.Abstract;
 
@@ -20,6 +21,9 @@
 
         [SerializeField]
         public Canvas layoutCanvas;
+
+        [SerializeField]
+        public PanelSettings sharedToolkitPanel;
 
         [SerializeField]
         public BackgroundFactory backgroundFactory;

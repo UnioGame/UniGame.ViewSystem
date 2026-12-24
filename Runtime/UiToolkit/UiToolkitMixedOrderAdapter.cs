@@ -15,22 +15,26 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
 #endif
 
     /// <summary>
-    /// Applies one ViewSystem stack position to a UI Toolkit host. Each host
-    /// receives a runtime PanelSettings instance,
-    /// while the configured source asset is restored when the adapter is released.
+    /// Applies one ViewSystem stack position to a UI Toolkit host. Compatible screen-space hosts
+    /// share their layer PanelSettings asset via PanelRenderer.sortingOrder; isolated or legacy
+    /// hosts receive a runtime PanelSettings clone and restore their source asset on release.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class UiToolkitMixedOrderAdapter : MonoBehaviour
     {
         internal const int LayerCapacity = 100;
+        internal const int DefaultOrderStep = 10;
 
-        [SerializeField] private int orderStep = 10;
+        [SerializeField] private int orderStep = DefaultOrderStep;
 
         private PanelHost _panelHost;
         private PanelSettings _sourcePanel;
         private PanelSettings _runtimePanel;
+        private PanelSettings _sharedLayerPanel;
+        private bool _requiresIsolatedPanel;
         private PanelHost _pendingReleaseHost;
         private PanelSettings _pendingReleaseRuntimePanel;
+        private PanelSettings _pendingReleaseCurrentPanel;
         private PanelSettings _pendingReleaseSourcePanel;
         private int _releaseVersion;
         private Canvas _canvas;
@@ -69,7 +73,10 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             {
                 ApplyCurrent(CurrentStackIndex < 0 ? 0 : CurrentStackIndex,
                     CurrentStackIndex < 0 || _acceptsInput,
-                    CurrentStackIndex < 0 ? layerType : _layerType);
+                    CurrentStackIndex < 0 ? layerType : _layerType,
+                    null,
+                    _sharedLayerPanel,
+                    _requiresIsolatedPanel);
             }
             catch
             {
@@ -85,7 +92,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             if (!_requestedOrder.HasValue) return;
             _requestedOrder = null;
             if (_hasExternalPlacement)
-                ApplyCurrent(CurrentStackIndex, _acceptsInput, _layerType);
+                ApplyCurrent(CurrentStackIndex, _acceptsInput, _layerType, null, _sharedLayerPanel, _requiresIsolatedPanel);
             else
                 Release();
             RequestedOrderChanged?.Invoke();
@@ -123,11 +130,29 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
 
         public void Apply(int stackIndex, bool acceptsInput, ViewType layerType, int? layerBaseOrder)
         {
-            ApplyCurrent(stackIndex, acceptsInput, layerType, layerBaseOrder);
+            ApplyCurrent(stackIndex, acceptsInput, layerType, layerBaseOrder, null, false);
             _hasExternalPlacement = true;
         }
 
-        private void ApplyCurrent(int stackIndex, bool acceptsInput, ViewType layerType, int? layerBaseOrder = null)
+        internal void Apply(
+            int stackIndex,
+            bool acceptsInput,
+            ViewType layerType,
+            int? layerBaseOrder,
+            PanelSettings sharedLayerPanel,
+            bool requiresIsolatedPanel)
+        {
+            ApplyCurrent(stackIndex, acceptsInput, layerType, layerBaseOrder, sharedLayerPanel, requiresIsolatedPanel);
+            _hasExternalPlacement = true;
+        }
+
+        private void ApplyCurrent(
+            int stackIndex,
+            bool acceptsInput,
+            ViewType layerType,
+            int? layerBaseOrder = null,
+            PanelSettings sharedLayerPanel = null,
+            bool requiresIsolatedPanel = false)
         {
             var layered = HasLayerRange(layerType);
             var resolvedBaseOrder = layered ? ResolveLayerBaseOrder(layerType, layerBaseOrder) : (int?)null;
@@ -137,7 +162,9 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             _acceptsInput = acceptsInput;
             _layerType = layerType;
             _layerBaseOrder = resolvedBaseOrder;
-            ApplyToolkitOrder(sortingOrder, acceptsInput, layered);
+            _sharedLayerPanel = sharedLayerPanel;
+            _requiresIsolatedPanel = requiresIsolatedPanel;
+            ApplyToolkitOrder(sortingOrder, acceptsInput, layered, resolvedBaseOrder);
             ApplyCanvasOrder(sortingOrder, acceptsInput);
         }
 
@@ -164,13 +191,16 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
         private void ReleaseInternal(bool allowDeferred)
         {
             var toolkitView = GetComponent<IUiToolkitView>();
-            if (_panelHost != null && _runtimePanel != null && _panelHost.panelSettings == _runtimePanel)
+            var needsPanelRestore = _panelHost != null &&
+                ((_runtimePanel != null && _panelHost.panelSettings == _runtimePanel) ||
+                 (_sourcePanel != null && _panelHost.panelSettings != _sourcePanel));
+            if (needsPanelRestore)
             {
                 if (allowDeferred && UiToolkitPointerDispatchGuard.ShouldDeferTeardown(toolkitView))
                 {
                     toolkitView?.SetVisible(false);
                     toolkitView?.SetStackInputAllowed(false);
-                    ScheduleDeferredPanelRelease(_panelHost, _runtimePanel, _sourcePanel);
+                    ScheduleDeferredPanelRelease(_panelHost, _runtimePanel, _sourcePanel, _panelHost.panelSettings);
                 }
                 else
                 {
@@ -182,8 +212,11 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
 #if !UNITY_6000_5_OR_NEWER
                     toolkitView?.RefreshHost();
 #endif
-                    if (Application.isPlaying) Destroy(_runtimePanel);
-                    else DestroyImmediate(_runtimePanel);
+                    if (_runtimePanel != null)
+                    {
+                        if (Application.isPlaying) Destroy(_runtimePanel);
+                        else DestroyImmediate(_runtimePanel);
+                    }
                 }
             }
             else if (_runtimePanel != null)
@@ -197,6 +230,8 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             RestoreRendererSorting();
             _runtimePanel = null;
             _sourcePanel = null;
+            _sharedLayerPanel = null;
+            _requiresIsolatedPanel = false;
             _panelHost = null;
 
             if (_canvas != null)
@@ -222,16 +257,21 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             _acceptsInput = false;
             _layerType = ViewType.None;
             _layerBaseOrder = null;
-            if (_pendingReleaseRuntimePanel == null)
+            if (_pendingReleaseRuntimePanel == null && _pendingReleaseCurrentPanel == null)
                 toolkitView?.SetStackInputAllowed(true);
             CurrentStackIndex = -1;
         }
 
-        private void ScheduleDeferredPanelRelease(PanelHost host, PanelSettings runtimePanel, PanelSettings sourcePanel)
+        private void ScheduleDeferredPanelRelease(
+            PanelHost host,
+            PanelSettings runtimePanel,
+            PanelSettings sourcePanel,
+            PanelSettings currentPanel)
         {
             CleanupPendingPanelRelease(restoreHostPanel: false);
             _pendingReleaseHost = host;
             _pendingReleaseRuntimePanel = runtimePanel;
+            _pendingReleaseCurrentPanel = currentPanel;
             _pendingReleaseSourcePanel = sourcePanel;
             var version = ++_releaseVersion;
             DeferredPanelReleaseAsync(version).Forget();
@@ -252,12 +292,15 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
         {
             var host = _pendingReleaseHost;
             var runtimePanel = _pendingReleaseRuntimePanel;
+            var currentPanel = _pendingReleaseCurrentPanel;
             var sourcePanel = _pendingReleaseSourcePanel;
             _pendingReleaseHost = null;
             _pendingReleaseRuntimePanel = null;
+            _pendingReleaseCurrentPanel = null;
             _pendingReleaseSourcePanel = null;
 
-            if (restoreHostPanel && host != null && runtimePanel != null && host.panelSettings == runtimePanel)
+            var expectedCurrent = currentPanel != null ? currentPanel : runtimePanel;
+            if (restoreHostPanel && host != null && expectedCurrent != null && host.panelSettings == expectedCurrent)
             {
                 GetComponent<IUiToolkitView>()?.PrepareForPanelReload();
                 host.panelSettings = sourcePanel;
@@ -267,6 +310,141 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             {
                 if (Application.isPlaying) Destroy(runtimePanel);
                 else DestroyImmediate(runtimePanel);
+            }
+        }
+
+        private void ReclaimPendingPanelRelease()
+        {
+            if (_pendingReleaseRuntimePanel == null && _pendingReleaseCurrentPanel == null)
+                return;
+
+            _releaseVersion++;
+            var pendingHost = _pendingReleaseHost;
+            var pendingRuntime = _pendingReleaseRuntimePanel;
+            var pendingCurrent = _pendingReleaseCurrentPanel;
+            var pendingSource = _pendingReleaseSourcePanel;
+            _pendingReleaseHost = null;
+            _pendingReleaseRuntimePanel = null;
+            _pendingReleaseCurrentPanel = null;
+            _pendingReleaseSourcePanel = null;
+
+            var expectedCurrent = pendingCurrent != null ? pendingCurrent : pendingRuntime;
+            if (pendingHost == _panelHost && _panelHost.panelSettings == expectedCurrent)
+            {
+                _sourcePanel = pendingSource;
+                _runtimePanel = pendingRuntime;
+                return;
+            }
+
+            if (pendingRuntime != null)
+            {
+                if (Application.isPlaying) Destroy(pendingRuntime);
+                else DestroyImmediate(pendingRuntime);
+            }
+        }
+
+        internal static bool IsShareableScreenSpacePanel(PanelSettings panel) =>
+            panel != null &&
+            panel.renderMode == PanelRenderMode.ScreenSpaceOverlay &&
+            panel.targetTexture == null &&
+            panel.scaleMode == PanelScaleMode.ScaleWithScreenSize;
+
+        private static bool IsCompatibleWithSharedLayerPanel(PanelSettings sourcePanel, PanelSettings sharedLayerPanel) =>
+            IsShareableScreenSpacePanel(sourcePanel) &&
+            IsShareableScreenSpacePanel(sharedLayerPanel) &&
+            sourcePanel.referenceResolution == sharedLayerPanel.referenceResolution &&
+            sourcePanel.screenMatchMode == sharedLayerPanel.screenMatchMode &&
+            ReferenceEquals(sourcePanel.themeStyleSheet, sharedLayerPanel.themeStyleSheet) &&
+            ReferenceEquals(sourcePanel.textSettings, sharedLayerPanel.textSettings) &&
+            sourcePanel.clearColor == sharedLayerPanel.clearColor &&
+            sourcePanel.clearDepthStencil == sharedLayerPanel.clearDepthStencil;
+
+        private static PanelSettings ResolveSharedPanelCandidate(
+            PanelSettings sourcePanel,
+            PanelSettings sharedLayerPanel,
+            bool layered,
+            int? resolvedBaseOrder,
+            int sortingOrder)
+        {
+            var expectedPanelOrder = layered && resolvedBaseOrder.HasValue ? resolvedBaseOrder.Value : sortingOrder;
+            if (IsShareableScreenSpacePanel(sourcePanel) && sourcePanel.sortingOrder == expectedPanelOrder)
+                return sourcePanel;
+            if (layered && resolvedBaseOrder.HasValue &&
+                sharedLayerPanel != null &&
+                sharedLayerPanel.sortingOrder == resolvedBaseOrder.Value &&
+                IsCompatibleWithSharedLayerPanel(sourcePanel, sharedLayerPanel))
+                return sharedLayerPanel;
+            return null;
+        }
+
+        /// <summary>Selects a shared layer PanelSettings or creates a runtime clone once before view initialization.</summary>
+        internal void PreparePanel(
+            ViewType layerType = ViewType.None,
+            int? layerBaseOrder = null,
+            PanelSettings sharedLayerPanel = null,
+            bool requiresIsolatedPanel = false,
+            int? predictedSortingOrder = null)
+        {
+            _panelHost ??= GetComponent<PanelHost>();
+            if (_panelHost == null) return;
+#if !UNITY_6000_5_OR_NEWER
+            if (_panelHost.parentUI != null) return;
+#endif
+            ReclaimPendingPanelRelease();
+            if (_sourcePanel == null)
+                _sourcePanel = _panelHost.panelSettings;
+            if (_sourcePanel == null)
+                throw new System.InvalidOperationException($"Mixed UI adapter on '{name}' requires PanelSettings.");
+
+            var layered = HasLayerRange(layerType);
+            _layerType = layerType;
+            _layerBaseOrder = layered ? layerBaseOrder : null;
+            _sharedLayerPanel = sharedLayerPanel;
+            _requiresIsolatedPanel = requiresIsolatedPanel;
+
+            PanelSettings sharedCandidate = null;
+            if (!requiresIsolatedPanel && (!layered || _layerBaseOrder.HasValue))
+            {
+                var expectedOrder = layered ? _layerBaseOrder.Value : predictedSortingOrder ?? _requestedOrder ?? 0;
+                sharedCandidate = ResolveSharedPanelCandidate(
+                    _sourcePanel, sharedLayerPanel, layered, _layerBaseOrder, expectedOrder);
+            }
+
+            if (sharedCandidate != null)
+            {
+                if (_panelHost.panelSettings != sharedCandidate &&
+                    UiToolkitPointerDispatchGuard.ShouldDeferTeardown(GetComponent<IUiToolkitView>()))
+                    return;
+                SwitchToSharedPanel(sharedCandidate);
+                return;
+            }
+
+            EnsureRuntimePanel();
+        }
+
+        private void SwitchToSharedPanel(PanelSettings sharedPanel)
+        {
+            var oldRuntimePanel = _runtimePanel;
+            if (_panelHost.panelSettings != sharedPanel)
+            {
+                GetComponent<IUiToolkitView>()?.PrepareForPanelReload();
+#if !UNITY_6000_5_OR_NEWER
+                if (ReferenceEquals(sharedPanel, _sourcePanel))
+                    RestoreNestedPanels();
+                else
+                    SetNestedPanels(sharedPanel, true);
+#endif
+                _panelHost.panelSettings = sharedPanel;
+#if !UNITY_6000_5_OR_NEWER
+                GetComponent<IUiToolkitView>()?.RefreshHost();
+#endif
+            }
+
+            if (oldRuntimePanel != null)
+            {
+                _runtimePanel = null;
+                if (Application.isPlaying) Destroy(oldRuntimePanel);
+                else DestroyImmediate(oldRuntimePanel);
             }
         }
 
@@ -281,22 +459,11 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             if (_runtimePanel != null) return;
 
             // If this pooled view is reused before a deferred panel release finished, reclaim the runtime panel.
-            if (_pendingReleaseRuntimePanel != null)
-            {
-                _releaseVersion++;
-                if (_panelHost.panelSettings == _pendingReleaseRuntimePanel)
-                {
-                    _runtimePanel = _pendingReleaseRuntimePanel;
-                    _sourcePanel = _pendingReleaseSourcePanel;
-                    _pendingReleaseHost = null;
-                    _pendingReleaseRuntimePanel = null;
-                    _pendingReleaseSourcePanel = null;
-                    return;
-                }
-                CleanupPendingPanelRelease(restoreHostPanel: false);
-            }
+            ReclaimPendingPanelRelease();
+            if (_runtimePanel != null) return;
 
-            _sourcePanel = _panelHost.panelSettings;
+            if (_sourcePanel == null)
+                _sourcePanel = _panelHost.panelSettings;
             if (_sourcePanel == null)
                 throw new System.InvalidOperationException($"Mixed UI adapter on '{name}' requires PanelSettings.");
             _runtimePanel = Instantiate(_sourcePanel);
@@ -323,7 +490,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
 #endif
         }
 
-        private void ApplyToolkitOrder(int sortingOrder, bool acceptsInput, bool layered)
+        private void ApplyToolkitOrder(int sortingOrder, bool acceptsInput, bool layered, int? resolvedBaseOrder)
         {
             _panelHost ??= GetComponent<PanelHost>();
             if (_panelHost == null) return;
@@ -334,6 +501,38 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
                 return;
             }
 #endif
+            ReclaimPendingPanelRelease();
+            if (_sourcePanel == null)
+                _sourcePanel = _panelHost.panelSettings;
+            if (_sourcePanel == null)
+                throw new System.InvalidOperationException($"Mixed UI adapter on '{name}' requires PanelSettings.");
+
+            var sharedCandidate = !_requiresIsolatedPanel
+                ? ResolveSharedPanelCandidate(_sourcePanel, _sharedLayerPanel, layered, resolvedBaseOrder, sortingOrder)
+                : null;
+            if (sharedCandidate != null)
+            {
+                if (_panelHost.panelSettings != sharedCandidate &&
+                    UiToolkitPointerDispatchGuard.ShouldDeferTeardown(GetComponent<IUiToolkitView>()))
+                {
+                    if (_runtimePanel != null)
+                        _runtimePanel.sortingOrder = sortingOrder;
+                }
+                else
+                {
+                    SwitchToSharedPanel(sharedCandidate);
+                }
+
+                if (!_sourceRendererSortingCaptured)
+                {
+                    _sourceRendererOrder = _panelHost.sortingOrder;
+                    _sourceRendererSortingCaptured = true;
+                }
+                _panelHost.sortingOrder = sortingOrder;
+                GetComponent<IUiToolkitView>()?.SetStackInputAllowed(acceptsInput);
+                return;
+            }
+
             EnsureRuntimePanel();
             _runtimePanel.sortingOrder = sortingOrder;
             if (layered || _requestedOrder.HasValue)

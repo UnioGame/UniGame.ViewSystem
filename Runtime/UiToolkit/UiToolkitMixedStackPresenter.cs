@@ -5,6 +5,11 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
     using UniGame.ViewSystem.Runtime;
     using UnityEngine;
     using UnityEngine.EventSystems;
+#if UNITY_6000_5_OR_NEWER
+    using PanelHost = UnityEngine.UIElements.PanelRenderer;
+#else
+    using PanelHost = UnityEngine.UIElements.UIDocument;
+#endif
 
     /// <summary>Allows visible windows in the same group to receive pointer input together.</summary>
     public interface IUiToolkitSharedInputView
@@ -87,9 +92,12 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
                 var view = views[index];
                 if (view?.GameObject == null) continue;
                 var adapter = _adapters[view];
+                var viewOrder = adapter.CalculateSortingOrder(index, _layout.LayerType, layerBaseOrder);
+                var requiresIsolatedPanel = view.GameObject.GetComponent<PanelHost>() != null &&
+                                            _layout.HasUguiViewBelow(viewOrder, _layout.LayerType, layerBaseOrder, view);
                 adapter.Apply(index, AcceptsInput(view) &&
                     (IsInteractiveAtOrder(view, adapter, index, highestOrder, layerBaseOrder) || SharesInputGroup(view, top)),
-                    _layout.LayerType, layerBaseOrder);
+                    _layout.LayerType, layerBaseOrder, _layout.SharedToolkitPanel, requiresIsolatedPanel);
             }
 
             RemoveAdaptersOutsideStack(views);

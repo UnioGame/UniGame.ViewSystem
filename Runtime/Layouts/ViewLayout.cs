@@ -53,6 +53,9 @@ namespace UniGame.UiSystem.Runtime
         /// <summary>Canvas whose sorting order is the base for this layout's views.</summary>
         public Canvas LayoutCanvas { get; set; }
 
+        /// <summary>Shared PanelSettings asset used by screen-space UI Toolkit views in this layout when unsplit.</summary>
+        public PanelSettings SharedToolkitPanel { get; set; }
+
         public void RefreshMixedOrder() => _uiToolkitMixedStackPresenter?.Refresh();
 
         internal void PrepareToolkitView(IView view)
@@ -62,7 +65,56 @@ namespace UniGame.UiSystem.Runtime
 
             var adapter = view.GameObject.GetComponent<UiToolkitMixedOrderAdapter>() ??
                           view.GameObject.AddComponent<UiToolkitMixedOrderAdapter>();
-            adapter.EnsureRuntimePanel();
+            var layered = UiToolkitMixedOrderAdapter.HasLayerRange(LayerType);
+            int? layerBaseOrder = layered && LayoutCanvas != null ? LayoutCanvas.sortingOrder : null;
+            var predictedIndex = _views.IndexOf(view);
+            if (predictedIndex < 0)
+                predictedIndex = _views.Count;
+
+            var requiresIsolated = false;
+            int? predictedOrder = null;
+            if (!layered || layerBaseOrder.HasValue)
+            {
+                var effectiveLayer = layered ? LayerType : ViewType.None;
+                if (!layered || predictedIndex < UiToolkitMixedOrderAdapter.LayerCapacity)
+                {
+                    predictedOrder = adapter.CalculateSortingOrder(predictedIndex, effectiveLayer, layerBaseOrder);
+                    requiresIsolated = HasUguiViewBelow(predictedOrder.Value, effectiveLayer, layerBaseOrder, view);
+                }
+                else
+                {
+                    requiresIsolated = true;
+                }
+            }
+
+            adapter.PreparePanel(
+                layered ? LayerType : ViewType.None,
+                layerBaseOrder,
+                SharedToolkitPanel,
+                requiresIsolated,
+                predictedOrder);
+        }
+
+        internal bool HasUguiViewBelow(int targetOrder, ViewType layerType, int? layerBaseOrder, IView excludedView = null)
+        {
+            for (var i = 0; i < _views.Count; i++)
+            {
+                var existing = _views[i];
+                if (existing?.GameObject == null || ReferenceEquals(existing, excludedView))
+                    continue;
+                if (existing.GameObject.GetComponent<PanelHost>() != null)
+                    continue;
+                var existingAdapter = existing.GameObject.GetComponent<UiToolkitMixedOrderAdapter>();
+                var existingOrder = existingAdapter != null
+                    ? existingAdapter.CalculateSortingOrder(i, layerType, layerBaseOrder)
+                    : UiToolkitMixedOrderAdapter.HasLayerRange(layerType) && layerBaseOrder.HasValue
+                        ? layerBaseOrder.Value + i
+                        : i * UiToolkitMixedOrderAdapter.DefaultOrderStep;
+                if (existingOrder < targetOrder)
+                    return true;
+            }
+
+            return false;
         }
 
         public ILifeTime LifeTime => _lifeTime;

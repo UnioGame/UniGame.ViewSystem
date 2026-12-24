@@ -146,6 +146,170 @@ namespace UniGame.UiSystem.Runtime.UiToolkit.Tests
             }
         }
 
+        [Test]
+        public void StackedToolkitViewsShareLayerPanelWithoutCloningAcrossRequestedOrders()
+        {
+            var sharedPanel = CreateShareablePanel(200);
+            var layoutObject = new GameObject("Shared Windows Layout", typeof(RectTransform));
+            var layoutCanvas = layoutObject.AddComponent<Canvas>();
+            layoutCanvas.sortingOrder = 200;
+
+            var firstObject = new GameObject("First shared UITK window", typeof(RectTransform));
+            var secondObject = new GameObject("Second shared UITK window", typeof(RectTransform));
+            firstObject.transform.SetParent(layoutObject.transform, false);
+            secondObject.transform.SetParent(layoutObject.transform, false);
+
+            var firstRenderer = firstObject.AddComponent<PanelRenderer>();
+            var secondRenderer = secondObject.AddComponent<PanelRenderer>();
+            firstRenderer.panelSettings = sharedPanel;
+            secondRenderer.panelSettings = sharedPanel;
+            var firstView = firstObject.AddComponent<UiToolkitEditModeTestView>();
+            var secondView = secondObject.AddComponent<UiToolkitEditModeTestView>();
+
+            var layout = new ViewLayout
+            {
+                LayerType = ViewType.Window,
+                LayoutCanvas = layoutCanvas,
+                SharedToolkitPanel = sharedPanel,
+            };
+
+            try
+            {
+                InvokePrepareToolkitView(layout, firstView);
+                layout.Push(firstView);
+                InvokePrepareToolkitView(layout, secondView);
+                layout.Push(secondView);
+
+                Assert.That(firstRenderer.panelSettings, Is.SameAs(sharedPanel));
+                Assert.That(secondRenderer.panelSettings, Is.SameAs(sharedPanel));
+                Assert.That(firstRenderer.sortingOrder, Is.EqualTo(200));
+                Assert.That(secondRenderer.sortingOrder, Is.EqualTo(201));
+
+                firstObject.GetComponent<UiToolkitMixedOrderAdapter>().SetRequestedOrder(5);
+                Assert.That(firstRenderer.panelSettings, Is.SameAs(sharedPanel));
+                Assert.That(secondRenderer.panelSettings, Is.SameAs(sharedPanel));
+                Assert.That(firstRenderer.sortingOrder, Is.EqualTo(205));
+                Assert.That(secondRenderer.sortingOrder, Is.EqualTo(201));
+
+                firstObject.GetComponent<UiToolkitMixedOrderAdapter>().ClearRequestedOrder();
+                Assert.That(firstRenderer.panelSettings, Is.SameAs(sharedPanel));
+                Assert.That(firstRenderer.sortingOrder, Is.EqualTo(200));
+
+                layout.Dispose();
+                Assert.That(sharedPanel != null, Is.True);
+                Assert.That(firstRenderer.panelSettings, Is.SameAs(sharedPanel));
+                Assert.That(secondRenderer.panelSettings, Is.SameAs(sharedPanel));
+                Assert.That(firstRenderer.sortingOrder, Is.EqualTo(0));
+                Assert.That(secondRenderer.sortingOrder, Is.EqualTo(0));
+            }
+            finally
+            {
+                layout.Dispose();
+                Object.DestroyImmediate(firstObject);
+                Object.DestroyImmediate(secondObject);
+                Object.DestroyImmediate(layoutObject);
+                Object.DestroyImmediate(sharedPanel);
+            }
+        }
+
+        [Test]
+        public void MixedStackClonesOnlyToolkitViewAboveUguiAndRestoresSharedPanelOnClose()
+        {
+            var sharedPanel = CreateShareablePanel(200);
+            var layoutObject = new GameObject("Mixed Shared Windows Layout", typeof(RectTransform));
+            var layoutCanvas = layoutObject.AddComponent<Canvas>();
+            layoutCanvas.sortingOrder = 200;
+            layoutObject.AddComponent<UnityEngine.UI.GraphicRaycaster>();
+
+            var bottomObject = new GameObject("UITK Bottom", typeof(RectTransform));
+            var midObject = new GameObject("uGUI Mid", typeof(RectTransform));
+            var topObject = new GameObject("UITK Top", typeof(RectTransform));
+            bottomObject.transform.SetParent(layoutObject.transform, false);
+            midObject.transform.SetParent(layoutObject.transform, false);
+            topObject.transform.SetParent(layoutObject.transform, false);
+
+            var bottomRenderer = bottomObject.AddComponent<PanelRenderer>();
+            bottomRenderer.panelSettings = sharedPanel;
+            var bottomView = bottomObject.AddComponent<UiToolkitEditModeTestView>();
+
+            var midCanvas = midObject.AddComponent<Canvas>();
+            midCanvas.sortingOrder = 0;
+            var midView = midObject.AddComponent<CanvasEditModeTestView>();
+
+            var topRenderer = topObject.AddComponent<PanelRenderer>();
+            topRenderer.panelSettings = sharedPanel;
+            var topView = topObject.AddComponent<UiToolkitEditModeTestView>();
+
+            var layout = new ViewLayout
+            {
+                LayerType = ViewType.Window,
+                LayoutCanvas = layoutCanvas,
+                SharedToolkitPanel = sharedPanel,
+            };
+
+            try
+            {
+                InvokePrepareToolkitView(layout, bottomView);
+                layout.Push(bottomView);
+                layout.Push(midView);
+                InvokePrepareToolkitView(layout, topView);
+                layout.Push(topView);
+
+                Assert.That(bottomRenderer.panelSettings, Is.SameAs(sharedPanel));
+                Assert.That(bottomRenderer.sortingOrder, Is.EqualTo(200));
+                Assert.That(midCanvas.sortingOrder, Is.EqualTo(201));
+                Assert.That(topRenderer.panelSettings, Is.Not.SameAs(sharedPanel));
+                Assert.That(topRenderer.panelSettings.sortingOrder, Is.EqualTo(202));
+                Assert.That(topRenderer.sortingOrder, Is.EqualTo(202));
+
+                var isolatedClone = topRenderer.panelSettings;
+                layout.Close(midView);
+
+                Assert.That(bottomRenderer.panelSettings, Is.SameAs(sharedPanel));
+                Assert.That(topRenderer.panelSettings, Is.SameAs(sharedPanel));
+                Assert.That(topRenderer.sortingOrder, Is.EqualTo(201));
+                Assert.That(isolatedClone == null, Is.True);
+                Assert.That(sharedPanel != null, Is.True);
+
+                layout.Dispose();
+                Assert.That(sharedPanel != null, Is.True);
+                Assert.That(bottomRenderer.panelSettings, Is.SameAs(sharedPanel));
+                Assert.That(topRenderer.panelSettings, Is.SameAs(sharedPanel));
+            }
+            finally
+            {
+                layout.Dispose();
+                Object.DestroyImmediate(bottomObject);
+                Object.DestroyImmediate(midObject);
+                Object.DestroyImmediate(topObject);
+                Object.DestroyImmediate(layoutObject);
+                Object.DestroyImmediate(sharedPanel);
+            }
+        }
+
+        private static void InvokePrepareToolkitView(ViewLayout layout, UniGame.ViewSystem.Runtime.IView view)
+        {
+            var method = typeof(ViewLayout).GetMethod(
+                "PrepareToolkitView",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.That(method, Is.Not.Null);
+            method.Invoke(layout, new object[] { view });
+        }
+
+        private static PanelSettings CreateShareablePanel(int sortingOrder)
+        {
+            var panel = ScriptableObject.CreateInstance<PanelSettings>();
+            panel.renderMode = PanelRenderMode.ScreenSpaceOverlay;
+            panel.targetTexture = null;
+            panel.scaleMode = PanelScaleMode.ScaleWithScreenSize;
+            panel.referenceResolution = new Vector2Int(540, 960);
+            panel.screenMatchMode = PanelScreenMatchMode.Expand;
+            panel.sortingOrder = sortingOrder;
+            panel.clearColor = false;
+            panel.clearDepthStencil = true;
+            return panel;
+        }
+
         [UnityTest]
         public IEnumerator MixedStackPresenterAllowsInputForViewsWithEqualHighestOrder()
         {
