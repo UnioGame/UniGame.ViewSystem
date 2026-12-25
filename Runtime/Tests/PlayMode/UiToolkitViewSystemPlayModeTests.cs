@@ -15,6 +15,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit.PlayMode.Tests
     using UniGame.Runtime.DataFlow;
     using UniGame.Runtime.ObjectPool;
     using UniGame.UiSystem.Runtime;
+    using UniModules.UniGame.UiSystem.Runtime;
 
     public sealed class UiToolkitViewSystemPlayModeTests
     {
@@ -49,6 +50,10 @@ namespace UniGame.UiSystem.Runtime.UiToolkit.PlayMode.Tests
         [UnityTest]
         public IEnumerator CloseFromPanelEventHandlerPointerUpDoesNotThrowOnPointerLeave() =>
             ClosesFromPanelEventHandlerPointerUp().ToCoroutine();
+
+        [UnityTest]
+        public IEnumerator CanvaslessUguiWindowAboveToolkitViewReceivesInputAndRestoresToolkitOnClose() =>
+            CanvaslessUguiAboveToolkit().ToCoroutine();
 
         private static async UniTask RebindsAfterDisable()
         {
@@ -472,6 +477,110 @@ namespace UniGame.UiSystem.Runtime.UiToolkit.PlayMode.Tests
             }
         }
 
+        private static async UniTask CanvaslessUguiAboveToolkit()
+        {
+            var eventSystemObject = new GameObject("UITK mixed canvasless EventSystem");
+            var eventSystem = eventSystemObject.AddComponent<EventSystem>();
+            var layoutObject = new GameObject("Windows Layout", typeof(RectTransform));
+            var layoutCanvas = layoutObject.AddComponent<Canvas>();
+            layoutCanvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            layoutCanvas.sortingOrder = 200;
+            layoutCanvas.additionalShaderChannels = AdditionalCanvasShaderChannels.TexCoord1;
+            layoutObject.AddComponent<GraphicRaycaster>();
+
+            var toolkitObject = CreateToolkitView("UITK chest view", out var toolkitView, out var sourcePanel);
+            toolkitObject.transform.SetParent(layoutObject.transform, false);
+
+            var uguiObject = new GameObject("uGUI confirm view", typeof(RectTransform));
+            uguiObject.transform.SetParent(layoutObject.transform, false);
+            var uguiRect = (RectTransform)uguiObject.transform;
+            uguiRect.anchorMin = Vector2.zero;
+            uguiRect.anchorMax = Vector2.one;
+            uguiRect.offsetMin = Vector2.zero;
+            uguiRect.offsetMax = Vector2.zero;
+            var uguiBackdrop = uguiObject.AddComponent<UnityEngine.UI.Image>();
+            uguiBackdrop.raycastTarget = true;
+            var uguiView = uguiObject.AddComponent<CanvaslessUguiPlayModeTestView>();
+            uguiView.viewAnimation = new UniGame.ViewSystem.Runtime.Animations.SimpleFadeViewAnimation();
+
+            var layout = new ViewLayout { LayerType = ViewType.Window, LayoutCanvas = layoutCanvas };
+            try
+            {
+                await toolkitView.Initialize(new EmptyViewModel());
+                await uguiView.Initialize(new EmptyViewModel());
+                layout.Push(toolkitView);
+                await toolkitView.ShowAsync();
+                await UniTask.Yield();
+
+                var content = toolkitView.Root.Q<VisualElement>(className: UiToolkitView<EmptyViewModel>.ContentClassName);
+                var openButton = new UnityEngine.UIElements.Button { name = "test-open-button" };
+                content.Add(openButton);
+                Assert.That(openButton.pickingMode, Is.EqualTo(PickingMode.Position));
+                Assert.That(toolkitView.PanelRenderer.panelSettings.sortingOrder, Is.EqualTo(200));
+
+                // Open canvasless uGUI modal on top of UI Toolkit view
+                layout.Push(uguiView);
+                await uguiView.ShowAsync();
+                await UniTask.Yield();
+                await UniTask.Yield();
+
+                Assert.That(toolkitObject.GetComponent<Canvas>(), Is.Null);
+                var modalCanvas = uguiObject.GetComponent<Canvas>();
+                Assert.That(modalCanvas, Is.Not.Null);
+                Assert.That(modalCanvas.overrideSorting, Is.True);
+                Assert.That(modalCanvas.sortingOrder, Is.EqualTo(201));
+                Assert.That(modalCanvas.sortingOrder, Is.GreaterThan(toolkitView.PanelRenderer.panelSettings.sortingOrder));
+                Assert.That(uguiObject.GetComponent<GraphicRaycaster>(), Is.Not.Null);
+                Assert.That(openButton.pickingMode, Is.EqualTo(PickingMode.Ignore));
+
+                var hits = new System.Collections.Generic.List<RaycastResult>();
+                var pointer = new PointerEventData(eventSystem)
+                {
+                    position = new Vector2(Screen.width * 0.5f, Screen.height * 0.5f),
+                };
+                eventSystem.RaycastAll(pointer, hits);
+                Assert.That(hits.Count, Is.GreaterThan(0));
+                Assert.That(hits[0].gameObject, Is.SameAs(uguiObject));
+                Assert.That(hits[0].sortingOrder, Is.EqualTo(201));
+
+                // Close uGUI modal and immediately reuse it on the same frame (pooled reuse path)
+                layout.Close(uguiView);
+                Assert.That(openButton.pickingMode, Is.EqualTo(PickingMode.Position));
+
+                await uguiView.Initialize(new EmptyViewModel());
+                layout.Push(uguiView);
+                await uguiView.ShowAsync();
+                await UniTask.Yield();
+                await UniTask.Yield();
+
+                Assert.That(uguiObject.GetComponent<Canvas>(), Is.SameAs(modalCanvas));
+                Assert.That(modalCanvas.overrideSorting, Is.True);
+                Assert.That(modalCanvas.sortingOrder, Is.EqualTo(201));
+                Assert.That(uguiObject.GetComponent<GraphicRaycaster>()?.enabled, Is.True);
+                Assert.That(openButton.pickingMode, Is.EqualTo(PickingMode.Ignore));
+
+                // Final close: deferred cleanup removes added raycaster, canvas group, and canvas cleanly
+                layout.Close(uguiView);
+                Assert.That(openButton.pickingMode, Is.EqualTo(PickingMode.Position));
+
+                for (var frame = 0; frame < 6 && uguiObject.GetComponent<Canvas>() != null; frame++)
+                    await UniTask.Yield(PlayerLoopTiming.Update);
+
+                Assert.That(uguiObject.GetComponent<GraphicRaycaster>(), Is.Null);
+                Assert.That(uguiObject.GetComponent<CanvasGroup>(), Is.Null);
+                Assert.That(uguiObject.GetComponent<Canvas>(), Is.Null);
+            }
+            finally
+            {
+                layout.Dispose();
+                Object.Destroy(uguiObject);
+                Object.Destroy(toolkitObject);
+                Object.Destroy(layoutObject);
+                Object.Destroy(eventSystemObject);
+                Object.Destroy(sourcePanel);
+            }
+        }
+
         private static GameObject CreateToolkitView(
             string name,
             out UiToolkitStackPlayModeTestView view,
@@ -503,6 +612,8 @@ namespace UniGame.UiSystem.Runtime.UiToolkit.PlayMode.Tests
             return UniTask.CompletedTask;
         }
     }
+
+    public sealed class CanvaslessUguiPlayModeTestView : View<EmptyViewModel> { }
 
     public sealed class UiToolkitViewFactoryPlayModeTestAdapter : ViewFactory
     {

@@ -83,6 +83,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
     {
         bool AcceptInput { get; set; }
         bool HasActivePointerState { get; }
+        bool IsParked { get; }
 #if UNITY_6000_5_OR_NEWER
         PanelRenderer PanelRenderer { get; }
 #else
@@ -92,6 +93,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
         VisualElement Root { get; }
         void AddUnbind(Action unbind);
         void SetVisible(bool visible);
+        void SetParked(bool parked);
         void SetStackInputAllowed(bool allowed);
         void PrepareForPanelReload();
         void FocusFirstFocusable();
@@ -125,12 +127,14 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
         private bool _hasPointerHover;
         private int _pressedPointerMask;
         private bool _suspended;
+        private bool _parked;
         private bool _requestedVisible;
         private bool _stackAllowsInput = true;
         private bool _initializing;
         private bool _layoutWarmed;
         private bool _revealing;
         private int _revealVersion;
+        private bool? _appliedAcceptsInput;
         private UniTaskCompletionSource _firstVisibleTcs;
 #if UNITY_6000_5_OR_NEWER
         private int _lastPanelVersion = -1;
@@ -153,8 +157,10 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
 #endif
         public VisualElement Root => _root;
         public bool HasActivePointerState => _hasPointerHover || _pressedPointerMask != 0;
+        public bool IsParked => _parked;
         public bool IsToolkitReady => !_suspended && _root != null && _content != null;
         public bool HasActiveHost => Host != null && Host.enabled && Host.gameObject.activeInHierarchy;
+        protected override bool YieldAfterInitialize => !UiToolkitPerfTrace.EnableStep1Optimizations;
         /// <summary>When true, hides _content with visibility:hidden for 1 frame so layout settles before first paint.</summary>
         protected virtual bool UseLayoutWarmup => false;
 #if UNITY_6000_5_OR_NEWER
@@ -182,7 +188,11 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
                 AttachHost();
                 RefreshTree();
                 if (!IsToolkitReady)
+                {
+                    var waitTicks = UiToolkitPerfTrace.NowTicks();
                     await UniTask.WaitUntil(() => IsToolkitReady).AttachExternalCancellation(LifeTime.Token);
+                    UiToolkitPerfTrace.RecordWaitReady(this, UiToolkitPerfTrace.ElapsedMs(waitTicks));
+                }
                 await BindCurrentTree(model);
             }
             finally
@@ -275,6 +285,34 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
         public void SetVisible(bool visible)
         {
             _requestedVisible = visible;
+            ApplyVisibility();
+        }
+
+        /// <summary>
+        /// Parks or unparks a resident UI Toolkit view without destroying its VisualTree, bindings,
+        /// runtime PanelSettings, or text cache. Parked views stay hidden with forceRenderingOff=true
+        /// and reveal synchronously in 0 frames when unparked.
+        /// </summary>
+        public void SetParked(bool parked)
+        {
+            if (_parked == parked)
+                return;
+
+            _parked = parked;
+            if (parked)
+            {
+                ReleaseLivePointerAndFocusState();
+                acceptInput = false;
+            }
+            else
+            {
+                acceptInput = true;
+            }
+
+#if UNITY_6000_5_OR_NEWER
+            if (Host != null)
+                Host.forceRenderingOff = parked;
+#endif
             ApplyVisibility();
         }
 
@@ -394,6 +432,11 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             SetVisible(status is ViewStatus.Showing or ViewStatus.Shown or ViewStatus.Hiding);
             if (status == ViewStatus.Closed)
             {
+                _parked = false;
+#if UNITY_6000_5_OR_NEWER
+                if (Host != null)
+                    Host.forceRenderingOff = false;
+#endif
                 DetachHost();
                 UnregisterPointerGuard();
                 ClearBindings();
@@ -407,10 +450,13 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             if (model == null || root == null || !isActiveAndEnabled || ReferenceEquals(_boundRoot, root))
                 return;
             ClearBindings();
+            var bindTicks = UiToolkitPerfTrace.NowTicks();
             await OnInitializeToolkit(model, root);
+            UiToolkitPerfTrace.RecordBind(this, UiToolkitPerfTrace.ElapsedMs(bindTicks));
             if (ReferenceEquals(_root, root) && isActiveAndEnabled && !IsTerminated)
             {
                 _boundRoot = root;
+                _appliedAcceptsInput = null;
                 ApplyVisibility();
             }
         }
@@ -619,7 +665,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
         private void ApplyVisibility()
         {
             var readyToShow = Model == null || (_boundRoot != null && ReferenceEquals(_boundRoot, _root));
-            var active = _requestedVisible && !_suspended && readyToShow;
+            var active = _requestedVisible && !_suspended && !_parked && readyToShow;
             var acceptsInput = active && acceptInput && _stackAllowsInput && Status.CurrentValue != ViewStatus.Hiding;
             if (_content != null)
             {
@@ -627,7 +673,9 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
                 {
                     if (!active)
                     {
-                        _layoutWarmed = false;
+                        // Keep _layoutWarmed intact while parked so unparking reveals synchronously in 0 frames.
+                        if (!_parked)
+                            _layoutWarmed = false;
                         _revealing = false;
                         _revealVersion++;
                         _content.style.visibility = StyleKeyword.Null;
@@ -639,7 +687,8 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
                         _content.EnableInClassList(HiddenClassName, false);
                         // Keep the newly shown tree invisible for one layout + TMP render tick so
                         // layout, ScrollView focus, and TMP outlines settle without a 1-2 frame flash.
-                        if (UseLayoutWarmup && Application.isPlaying && Model != null && (wasHidden || !_layoutWarmed))
+                        // Resident unparked trees that are already warmed reveal immediately on this frame.
+                        if (UseLayoutWarmup && Application.isPlaying && Model != null && !_layoutWarmed)
                         {
                             _content.style.visibility = Visibility.Hidden;
                             if (!_revealing)
@@ -656,6 +705,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
                             _revealing = false;
                             _content.style.visibility = StyleKeyword.Null;
                             CompleteFirstVisible();
+                            UiToolkitPerfTrace.CompleteOpen(this);
                         }
                     }
                 }
@@ -665,7 +715,13 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             {
                 try
                 {
-                    ApplyPickingMode(_root, acceptsInput);
+                    if (!UiToolkitPerfTrace.EnableStep1Optimizations || _appliedAcceptsInput != acceptsInput)
+                    {
+                        var touched = 0;
+                        ApplyPickingMode(_root, acceptsInput, ref touched);
+                        _appliedAcceptsInput = acceptsInput;
+                        UiToolkitPerfTrace.RecordPickingWalk(this, touched);
+                    }
                     if (IgnoreRootPicking)
                     {
                         // PanelRenderer can insert a full-screen template container above the authored content.
@@ -684,6 +740,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
 
         private async UniTaskVoid RevealAfterLayoutAsync(VisualElement content, int version)
         {
+            var warmupTicks = UiToolkitPerfTrace.NowTicks();
             // Yield across one Update cycle (layout + GeometryChangedEvent + scheduled ToolkitTmpText.Render),
             // then reveal right before rendering in PreLateUpdate.
             await UniTask.Yield(PlayerLoopTiming.Update);
@@ -698,12 +755,15 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             _layoutWarmed = true;
             try { content.style.visibility = StyleKeyword.Null; }
             catch (InvalidOperationException) { }
+            UiToolkitPerfTrace.RecordWarmup(this, UiToolkitPerfTrace.ElapsedMs(warmupTicks));
+            UiToolkitPerfTrace.CompleteOpen(this);
             UiToolkitViewEvents.NotifyFirstVisible(this);
             CompleteFirstVisible();
         }
 
-        private void ApplyPickingMode(VisualElement element, bool acceptsInput)
+        private void ApplyPickingMode(VisualElement element, bool acceptsInput, ref int touched)
         {
+            touched++;
             if (!_sourcePickingModes.TryGetValue(element, out var sourceMode))
             {
                 sourceMode = element.pickingMode;
@@ -711,7 +771,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             }
             element.pickingMode = acceptsInput ? sourceMode : PickingMode.Ignore;
             for (var index = 0; index < element.hierarchy.childCount; index++)
-                ApplyPickingMode(element.hierarchy.ElementAt(index), acceptsInput);
+                ApplyPickingMode(element.hierarchy.ElementAt(index), acceptsInput, ref touched);
         }
 
         private void RestorePickingModes()
@@ -726,6 +786,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             }
             _sourcePickingModes.Clear();
             _pickingRoot = null;
+            _appliedAcceptsInput = null;
         }
 
         private InvalidOperationException Error(string reason) =>

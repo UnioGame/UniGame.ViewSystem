@@ -359,6 +359,8 @@ namespace UniGame.UiSystem.Runtime
 
             var failed = false;
             IView view = null;
+            var traceStartTicks = UiToolkit.UiToolkitPerfTrace.NowTicks();
+            var traceStartFrame = Time.frameCount;
 
             try
             {
@@ -381,6 +383,16 @@ namespace UniGame.UiSystem.Runtime
                 GameLog.LogError($"ViewSystem: Try Create view with type: {viewType} | skin:{skinTag} | parent: {parent}: name: {viewName} FAILED");
                 Destroy(view);
                 return DummyView.Create();
+            }
+
+            if (view is UiToolkit.IUiToolkitView && view is UnityEngine.Object unityView)
+            {
+                UiToolkit.UiToolkitPerfTrace.BeginOpen(
+                    unityView,
+                    viewType,
+                    traceStartTicks,
+                    traceStartFrame,
+                    UiToolkit.UiToolkitPerfTrace.ElapsedMs(traceStartTicks));
             }
 
             await InitializeView(view,viewModel,layout);
@@ -565,7 +577,12 @@ namespace UniGame.UiSystem.Runtime
                 ? layoutComponent.LayoutController
                 : layout;
             if (targetLayout is ViewLayout viewLayout && view is UiToolkit.IUiToolkitView)
+            {
+                var prepTicks = UiToolkit.UiToolkitPerfTrace.NowTicks();
                 viewLayout.PrepareToolkitView(view);
+                if (view is UnityEngine.Object unityView)
+                    UiToolkit.UiToolkitPerfTrace.RecordPreparePanel(unityView, UiToolkit.UiToolkitPerfTrace.ElapsedMs(prepTicks));
+            }
 
             await view.Initialize(viewModel);
 

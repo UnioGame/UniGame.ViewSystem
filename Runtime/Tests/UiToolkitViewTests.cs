@@ -147,6 +147,58 @@ namespace UniGame.UiSystem.Runtime.UiToolkit.Tests
         }
 
         [Test]
+        public void MixedOrderAdapterAddsNestedCanvasAndRaycasterForCanvaslessUguiViewAndCleansUp()
+        {
+            var sourcePanel = AssetDatabase.LoadAssetAtPath<PanelSettings>(PanelSettingsPath);
+            Assert.That(sourcePanel, Is.Not.Null);
+            var layoutObject = new GameObject("Window Layout Canvas test", typeof(RectTransform));
+            var layoutCanvas = layoutObject.AddComponent<Canvas>();
+            layoutCanvas.sortingOrder = 200;
+            layoutCanvas.additionalShaderChannels = AdditionalCanvasShaderChannels.TexCoord1 | AdditionalCanvasShaderChannels.Normal;
+            layoutObject.AddComponent<UnityEngine.UI.GraphicRaycaster>();
+
+            var toolkitObject = new GameObject("Toolkit window", typeof(RectTransform));
+            toolkitObject.transform.SetParent(layoutObject.transform, false);
+            var renderer = toolkitObject.AddComponent<PanelRenderer>();
+            renderer.panelSettings = sourcePanel;
+            var toolkitView = toolkitObject.AddComponent<UiToolkitEditModeTestView>();
+
+            var uguiObject = new GameObject("Canvasless uGUI confirm window", typeof(RectTransform));
+            uguiObject.transform.SetParent(layoutObject.transform, false);
+            var uguiView = uguiObject.AddComponent<CanvasEditModeTestView>();
+
+            var layout = new ViewLayout { LayerType = ViewType.Window, LayoutCanvas = layoutCanvas };
+            try
+            {
+                layout.Push(toolkitView);
+                layout.Push(uguiView);
+
+                Assert.That(toolkitObject.GetComponent<Canvas>(), Is.Null);
+                var addedCanvas = uguiObject.GetComponent<Canvas>();
+                Assert.That(addedCanvas, Is.Not.Null);
+                Assert.That(addedCanvas.overrideSorting, Is.True);
+                Assert.That(addedCanvas.sortingOrder, Is.EqualTo(201));
+                Assert.That(addedCanvas.additionalShaderChannels, Is.EqualTo(layoutCanvas.additionalShaderChannels));
+                Assert.That(uguiObject.GetComponent<UnityEngine.UI.GraphicRaycaster>(), Is.Not.Null);
+                Assert.That(uguiObject.GetComponent<CanvasGroup>(), Is.Not.Null);
+
+                layout.Dispose();
+
+                Assert.That(uguiObject.GetComponent<UnityEngine.UI.GraphicRaycaster>(), Is.Null);
+                Assert.That(uguiObject.GetComponent<Canvas>(), Is.Null);
+                Assert.That(uguiObject.GetComponent<CanvasGroup>(), Is.Null);
+                Assert.That(renderer.panelSettings, Is.SameAs(sourcePanel));
+            }
+            finally
+            {
+                layout.Dispose();
+                Object.DestroyImmediate(uguiObject);
+                Object.DestroyImmediate(toolkitObject);
+                Object.DestroyImmediate(layoutObject);
+            }
+        }
+
+        [Test]
         public void StackedToolkitViewsShareLayerPanelWithoutCloningAcrossRequestedOrders()
         {
             var sharedPanel = CreateShareablePanel(200);

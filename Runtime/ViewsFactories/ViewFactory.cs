@@ -111,10 +111,21 @@ namespace UniGame.UiSystem.Runtime
                 hasPool = sourceView.CreatePool(preloadCount);
             
             var takeFromPool = usePooling || hasPool;
-            
-            var gameObjectView = takeFromPool
-                ? sourceView.Spawn(viewTransform.position, viewTransform.rotation, parent, stayPosition) 
-                : Object.Instantiate(sourceView, parent, stayPosition);
+            var isToolkitView = UiToolkit.UiToolkitPerfTrace.EnableStep1Optimizations &&
+                                sourceView.GetComponent<UiToolkit.IUiToolkitView>() != null;
+
+            GameObject gameObjectView;
+            if (isToolkitView && takeFromPool && !activateOnCreate)
+            {
+                gameObjectView = sourceView.Spawn(false, viewTransform.position, viewTransform.rotation, parent,
+                    stayPosition, setActive: false);
+            }
+            else
+            {
+                gameObjectView = takeFromPool
+                    ? sourceView.Spawn(viewTransform.position, viewTransform.rotation, parent, stayPosition)
+                    : Object.Instantiate(sourceView, parent, stayPosition);
+            }
 
             if (gameObjectView == null)
             {
@@ -126,18 +137,31 @@ namespace UniGame.UiSystem.Runtime
                 };
             }
 
-            var isActive = gameObjectView.activeSelf;
-            
-            if (isActive)
-                gameObjectView.SetActive(false);
-
-            RestorePrefabRectTransform(sourceView, gameObjectView, stayPosition);
-
-            if (isActive && activateOnCreate)
+            if (isToolkitView)
             {
-                await UniTask.Yield(PlayerLoopTiming.LastPostLateUpdate,lifeTime.Token);
-                if (gameObjectView == null) return new ViewResult();
-                gameObjectView.SetActive(true);
+                // UI Toolkit PanelRenderer does not depend on uGUI RectTransform layout restoration:
+                // skip the legacy SetActive(false) -> Yield(LastPostLateUpdate) -> SetActive(true) ping-pong
+                // that caused a wasted frame and an extra PanelRenderer reload on every window open.
+                if (!activateOnCreate && gameObjectView.activeSelf)
+                    gameObjectView.SetActive(false);
+                else if (activateOnCreate && !gameObjectView.activeSelf)
+                    gameObjectView.SetActive(true);
+            }
+            else
+            {
+                var isActive = gameObjectView.activeSelf;
+
+                if (isActive)
+                    gameObjectView.SetActive(false);
+
+                RestorePrefabRectTransform(sourceView, gameObjectView, stayPosition);
+
+                if (isActive && activateOnCreate)
+                {
+                    await UniTask.Yield(PlayerLoopTiming.LastPostLateUpdate, lifeTime.Token);
+                    if (gameObjectView == null) return new ViewResult();
+                    gameObjectView.SetActive(true);
+                }
             }
 
             //create instance of view

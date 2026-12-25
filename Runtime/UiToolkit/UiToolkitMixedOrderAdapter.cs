@@ -5,6 +5,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
 #endif
     using Cysharp.Threading.Tasks;
     using UnityEngine;
+    using UnityEngine.UI;
     using UnityEngine.UIElements;
     using UniModules.UniGame.UiSystem.Runtime;
     using UniGame.UiSystem.Runtime.WindowStackControllers;
@@ -38,8 +39,16 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
         private PanelSettings _pendingReleaseSourcePanel;
         private int _releaseVersion;
         private Canvas _canvas;
+        private Canvas _pendingReleaseCanvas;
+        private GraphicRaycaster _raycaster;
+        private GraphicRaycaster _pendingReleaseRaycaster;
+        private GraphicRaycaster _destroyingRaycaster;
         private CanvasGroup _canvasGroup;
+        private CanvasGroup _pendingReleaseCanvasGroup;
+        private bool _addedCanvas;
+        private bool _addedRaycaster;
         private bool _addedCanvasGroup;
+        private int _canvasReleaseVersion;
         private bool _sourceCanvasGroupInteractable;
         private bool _sourceCanvasGroupBlocksRaycasts;
         private int _sourceCanvasOrder;
@@ -236,10 +245,57 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
 
             if (_canvas != null)
             {
-                _canvas.overrideSorting = _sourceOverrideSorting;
-                _canvas.sortingOrder = _sourceCanvasOrder;
+                if (_addedCanvas)
+                {
+                    _canvas.overrideSorting = false;
+                    if (_addedRaycaster && _raycaster != null)
+                        _raycaster.enabled = false;
+                    if (_canvasGroup != null)
+                    {
+                        _canvasGroup.interactable = _sourceCanvasGroupInteractable;
+                        _canvasGroup.blocksRaycasts = _sourceCanvasGroupBlocksRaycasts;
+                    }
+
+                    if (allowDeferred && Application.isPlaying)
+                    {
+                        ScheduleDeferredCanvasRelease(
+                            _canvas,
+                            _addedRaycaster ? _raycaster : null,
+                            _addedCanvasGroup ? _canvasGroup : null);
+                    }
+                    else
+                    {
+                        if (_addedRaycaster && _raycaster != null)
+                        {
+                            if (Application.isPlaying) Destroy(_raycaster);
+                            else DestroyImmediate(_raycaster);
+                        }
+                        if (_addedCanvasGroup && _canvasGroup != null)
+                        {
+                            if (Application.isPlaying) Destroy(_canvasGroup);
+                            else DestroyImmediate(_canvasGroup);
+                        }
+                        if (!Application.isPlaying)
+                            DestroyImmediate(_canvas);
+                    }
+                }
+                else
+                {
+                    _canvas.overrideSorting = _sourceOverrideSorting;
+                    _canvas.sortingOrder = _sourceCanvasOrder;
+                    if (_canvasGroup != null)
+                    {
+                        _canvasGroup.interactable = _sourceCanvasGroupInteractable;
+                        _canvasGroup.blocksRaycasts = _sourceCanvasGroupBlocksRaycasts;
+                        if (_addedCanvasGroup)
+                        {
+                            if (Application.isPlaying) Destroy(_canvasGroup);
+                            else DestroyImmediate(_canvasGroup);
+                        }
+                    }
+                }
             }
-            if (_canvasGroup != null)
+            else if (_canvasGroup != null)
             {
                 _canvasGroup.interactable = _sourceCanvasGroupInteractable;
                 _canvasGroup.blocksRaycasts = _sourceCanvasGroupBlocksRaycasts;
@@ -250,7 +306,10 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
                 }
             }
             _canvas = null;
+            _raycaster = null;
             _canvasGroup = null;
+            _addedCanvas = false;
+            _addedRaycaster = false;
             _addedCanvasGroup = false;
             _requestedOrder = null;
             _hasExternalPlacement = false;
@@ -584,15 +643,126 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             _sourceRendererSortingCaptured = false;
         }
 
+        private void ScheduleDeferredCanvasRelease(Canvas canvas, GraphicRaycaster raycaster, CanvasGroup canvasGroup)
+        {
+            _pendingReleaseCanvas = canvas;
+            _pendingReleaseRaycaster = raycaster;
+            _pendingReleaseCanvasGroup = canvasGroup;
+            var version = ++_canvasReleaseVersion;
+            DeferredCanvasReleaseAsync(version).Forget();
+        }
+
+        private async UniTaskVoid DeferredCanvasReleaseAsync(int version)
+        {
+            await UniTask.Yield(PlayerLoopTiming.Update);
+            if (this == null || _canvasReleaseVersion != version)
+                return;
+
+            var raycaster = _pendingReleaseRaycaster;
+            _pendingReleaseRaycaster = null;
+            if (raycaster != null)
+            {
+                _destroyingRaycaster = raycaster;
+                Destroy(raycaster);
+            }
+
+            // Wait one frame so Unity finishes destroying GraphicRaycaster before removing its required Canvas.
+            await UniTask.Yield(PlayerLoopTiming.Update);
+            if (this == null || _canvasReleaseVersion != version)
+                return;
+
+            var canvasGroup = _pendingReleaseCanvasGroup;
+            _pendingReleaseCanvasGroup = null;
+            if (canvasGroup != null)
+                Destroy(canvasGroup);
+
+            var canvas = _pendingReleaseCanvas;
+            _pendingReleaseCanvas = null;
+            if (canvas != null)
+                Destroy(canvas);
+        }
+
+        private void OnEnable()
+        {
+            if (!_hasExternalPlacement || _canvas == null)
+                return;
+
+            var sortingOrder = CalculateSortingOrder(CurrentStackIndex, _layerType, _layerBaseOrder);
+            _canvas.overrideSorting = true;
+            _canvas.sortingOrder = sortingOrder;
+        }
+
         private void ApplyCanvasOrder(int sortingOrder, bool acceptsInput)
         {
+            var parentCanvas = transform.parent != null
+                ? transform.parent.GetComponentInParent<Canvas>(true)
+                : null;
+
             if (_canvas == null)
             {
                 _canvas = GetComponent<Canvas>();
-                if (_canvas == null) return;
-                _sourceCanvasOrder = _canvas.sortingOrder;
-                _sourceOverrideSorting = _canvas.overrideSorting;
+                if (_canvas != null && _canvas == _pendingReleaseCanvas)
+                {
+                    _canvasReleaseVersion++;
+                    _pendingReleaseCanvas = null;
+                    _addedCanvas = true;
+                    if (_pendingReleaseRaycaster != null)
+                    {
+                        _raycaster = _pendingReleaseRaycaster;
+                        _pendingReleaseRaycaster = null;
+                        _addedRaycaster = true;
+                        _raycaster.enabled = true;
+                    }
+                    if (_pendingReleaseCanvasGroup != null)
+                    {
+                        _canvasGroup = _pendingReleaseCanvasGroup;
+                        _pendingReleaseCanvasGroup = null;
+                        _addedCanvasGroup = true;
+                    }
+                }
+                else if (_canvas != null)
+                {
+                    _sourceCanvasOrder = _canvas.sortingOrder;
+                    _sourceOverrideSorting = _canvas.overrideSorting;
+                }
+                else if (_panelHost == null && parentCanvas != null)
+                {
+                    // A uGUI view without its own Canvas renders on the parent layout Canvas behind any
+                    // UI Toolkit PanelRenderer at higher sorting orders. Add a nested Canvas + GraphicRaycaster
+                    // so the mixed stack can sort and raycast it above UI Toolkit views.
+                    _canvas = gameObject.AddComponent<Canvas>();
+                    _addedCanvas = true;
+                    _canvas.additionalShaderChannels = parentCanvas.additionalShaderChannels;
+                    if (SortingLayer.IsValid(parentCanvas.sortingLayerID))
+                        _canvas.sortingLayerID = parentCanvas.sortingLayerID;
+                }
+                else
+                {
+                    return;
+                }
             }
+
+            if (_addedCanvas && (_raycaster == null || _raycaster == _destroyingRaycaster))
+            {
+                var existing = _canvas.GetComponent<GraphicRaycaster>();
+                if (existing != null && existing != _destroyingRaycaster)
+                {
+                    _raycaster = existing;
+                }
+                else
+                {
+                    _raycaster = _canvas.gameObject.AddComponent<GraphicRaycaster>();
+                    _addedRaycaster = true;
+                    var parentRaycaster = parentCanvas != null ? parentCanvas.GetComponent<GraphicRaycaster>() : null;
+                    if (parentRaycaster != null)
+                    {
+                        _raycaster.ignoreReversedGraphics = parentRaycaster.ignoreReversedGraphics;
+                        _raycaster.blockingObjects = parentRaycaster.blockingObjects;
+                        _raycaster.blockingMask = parentRaycaster.blockingMask;
+                    }
+                }
+            }
+
             _canvas.overrideSorting = true;
             _canvas.sortingOrder = sortingOrder;
             if (_canvasGroup == null)
@@ -616,6 +786,10 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
         private void OnDestroy()
         {
             _releaseVersion++;
+            _canvasReleaseVersion++;
+            _pendingReleaseCanvas = null;
+            _pendingReleaseRaycaster = null;
+            _pendingReleaseCanvasGroup = null;
             CleanupPendingPanelRelease(restoreHostPanel: false);
             ReleaseInternal(allowDeferred: false);
         }

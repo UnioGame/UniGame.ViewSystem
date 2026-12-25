@@ -54,9 +54,16 @@
             BindViewModel(model);
             
             await OnInitialize(modelData);
-            
-            await UniTask.Yield();
+
+            if (YieldAfterInitialize)
+                await UniTask.Yield();
         }
+
+        /// <summary>
+        /// Yields one frame after <see cref="OnInitialize(TViewModel)"/> for legacy uGUI layout groups.
+        /// UI Toolkit views manage their own reveal timing and override this to false.
+        /// </summary>
+        protected virtual bool YieldAfterInitialize => true;
 
         /// <summary>
         /// custom initialization methods
