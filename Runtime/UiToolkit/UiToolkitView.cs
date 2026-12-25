@@ -408,20 +408,12 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             try
             {
                 ApplyVisibility();
-                ReleaseLivePointerAndFocusState();
             }
             catch (InvalidOperationException)
             {
                 // PanelRenderer may already have released VisualElement resources during OnDisable.
             }
-            UnregisterPointerGuard();
-            _hasPointerHover = false;
-            _pressedPointerMask = 0;
-            ClearBindings();
-            CompleteFirstVisible();
-#if UNITY_6000_5_OR_NEWER
-            _lastPanelVersion = -1;
-#endif
+            PrepareForPanelReload();
             _stackAllowsInput = true;
             base.OnViewDisable();
         }
@@ -706,6 +698,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
                             _content.style.visibility = StyleKeyword.Null;
                             CompleteFirstVisible();
                             UiToolkitPerfTrace.CompleteOpen(this);
+                            UiToolkitViewEvents.NotifyFirstVisible(this);
                         }
                     }
                 }

@@ -68,7 +68,7 @@ namespace UniGame.UiSystem.Runtime
                 }
 
                 var memoryLifeTime = viewResult.AssetLifeTime;
-                if (!usePooling && keepInMemory)
+                if (keepInMemory)
                     memoryLifeTime = _lifeTime;
 
                 memoryLifeTime.AddDispose(loadLifeTime);
