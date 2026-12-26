@@ -450,6 +450,38 @@ namespace UniGame.UiSystem.Runtime.UiToolkit.Tests
             finally { Object.DestroyImmediate(gameObject); }
         }
 
+        [Test]
+        public void SetParked_RestoresAcceptInputAndRenderingOnDisableAndUnpark()
+        {
+            var gameObject = new GameObject("UITK Park Restore Test");
+            var renderer = gameObject.AddComponent<PanelRenderer>();
+            var view = gameObject.AddComponent<UiToolkitEditModeTestView>();
+            try
+            {
+                view.acceptInput = true;
+                view.SetParked(true);
+                Assert.That(view.IsParked, Is.True);
+                Assert.That(view.AcceptInput, Is.False);
+                Assert.That(renderer.forceRenderingOff, Is.True);
+
+                // Disabling a parked pooled view must clear parked state and restore acceptInput + rendering.
+                gameObject.SetActive(false);
+                Assert.That(view.IsParked, Is.False);
+                Assert.That(view.AcceptInput, Is.True);
+                Assert.That(renderer.forceRenderingOff, Is.False);
+
+                // A non-interactive view (like Gate with acceptInput=false) preserves acceptInput=false across park/unpark.
+                gameObject.SetActive(true);
+                view.acceptInput = false;
+                view.SetParked(true);
+                view.SetParked(false);
+                Assert.That(view.IsParked, Is.False);
+                Assert.That(view.AcceptInput, Is.False);
+                Assert.That(renderer.forceRenderingOff, Is.False);
+            }
+            finally { Object.DestroyImmediate(gameObject); }
+        }
+
         private static async UniTask VerifyPanelRenderer()
         {
             var tree = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(VisualTreePath);

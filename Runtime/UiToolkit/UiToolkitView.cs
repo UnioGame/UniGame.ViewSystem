@@ -128,6 +128,7 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
         private int _pressedPointerMask;
         private bool _suspended;
         private bool _parked;
+        private bool _acceptInputBeforePark = true;
         private bool _requestedVisible;
         private bool _stackAllowsInput = true;
         private bool _initializing;
@@ -301,12 +302,13 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             _parked = parked;
             if (parked)
             {
+                _acceptInputBeforePark = acceptInput;
                 ReleaseLivePointerAndFocusState();
                 acceptInput = false;
             }
             else
             {
-                acceptInput = true;
+                acceptInput = _acceptInputBeforePark;
             }
 
 #if UNITY_6000_5_OR_NEWER
@@ -404,6 +406,15 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
         protected override void OnViewDisable()
         {
             _suspended = true;
+            if (_parked)
+            {
+                _parked = false;
+                acceptInput = _acceptInputBeforePark;
+            }
+#if UNITY_6000_5_OR_NEWER
+            if (Host != null)
+                Host.forceRenderingOff = false;
+#endif
             DetachHost();
             try
             {
@@ -424,7 +435,11 @@ namespace UniGame.UiSystem.Runtime.UiToolkit
             SetVisible(status is ViewStatus.Showing or ViewStatus.Shown or ViewStatus.Hiding);
             if (status == ViewStatus.Closed)
             {
-                _parked = false;
+                if (_parked)
+                {
+                    _parked = false;
+                    acceptInput = _acceptInputBeforePark;
+                }
 #if UNITY_6000_5_OR_NEWER
                 if (Host != null)
                     Host.forceRenderingOff = false;
